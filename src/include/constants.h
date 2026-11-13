@@ -28,6 +28,7 @@ Author(s): David Phillips
 #include <AMReX_REAL.H>
 #include <AMReX_IntVect.H>
 
+// Physical constants
 namespace PhysConst {
    static constexpr amrex::Real c =    299792458.;
    static constexpr amrex::Real mu0 =  4e-7*M_PI; // 1.2566370614359173e-6;
@@ -38,17 +39,19 @@ namespace PhysConst {
    static constexpr amrex::Real k =    1.380649e-23;
 }
 
+// Index types
 namespace AMReXConst {
    static constexpr amrex::IntVect btype_c(0,0,0);
-   static constexpr amrex::IntVect btype_n(1,1,1);
    static constexpr amrex::IntVect btype_fx(1,0,0);
    static constexpr amrex::IntVect btype_fy(0,1,0);
    static constexpr amrex::IntVect btype_fz(0,0,1);
    static constexpr amrex::IntVect btype_ex(0,1,1);
    static constexpr amrex::IntVect btype_ey(1,0,1);
    static constexpr amrex::IntVect btype_ez(1,1,0);
+   static constexpr amrex::IntVect btype_n(1,1,1);
 }
 
+// Log parameters
 namespace Log {
    static constexpr int datWidth = 24;
    static constexpr int stepWidth = 8;

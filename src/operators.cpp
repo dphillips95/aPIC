@@ -109,40 +109,51 @@ std::array<Real,3> face2r(const Array4<const Real>& xface_array, const Array4<co
    // Cell indices (i,j,k) containing given position
    // Surrounding faces are at x = i, i+1; y = j, j+1; z = k, k+1
    
-   const std::array<Real,2>
-      x_weight = CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
-      y_weight = CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
-      z_weight = CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1);
+   const std::array<std::array<Real,2>,3> weights = {
+      CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
+      CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
+      CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1)
+   };
 
    std::array<Real,3> ret = {0,0,0};
-   for (int nn=0; nn<2; ++nn) {
-      ret[0] += xface_array(cell_indices[0]+nn, cell_indices[1], cell_indices[2])*x_weight[nn];
-      ret[1] += yface_array(cell_indices[0], cell_indices[1]+nn, cell_indices[2])*y_weight[nn];
-      ret[2] += zface_array(cell_indices[0], cell_indices[1], cell_indices[2]+nn)*z_weight[nn];
+   for (int ii=0; ii<2; ++ii) {
+      ret[0] += xface_array(cell_indices[0]+ii, cell_indices[1], cell_indices[2])*weights[0][ii];
+      ret[1] += yface_array(cell_indices[0], cell_indices[1]+ii, cell_indices[2])*weights[1][ii];
+      ret[2] += zface_array(cell_indices[0], cell_indices[1], cell_indices[2]+ii)*weights[2][ii];
    }
    
    return ret;
 }
 
-// cell_indices not already given
-std::array<Real,3> face2r(const Array4<const Real>& xface_array, const Array4<const Real>& yface_array, const Array4<const Real>& zface_array, const Real xpos, const Real ypos, const Real zpos, const GpuArray<Real,3>& dx, const GpuArray<Real,3>& dom_min) {
+// Interpolate vector face data to position r; input is Array4 not MultiFab
+// so position must be inside box real bounds
+std::array<Real,3> edge2r(const Array4<const Real>& xedge_array, const Array4<const Real>& yedge_array, const Array4<const Real>& zedge_array, const Real xpos, const Real ypos, const Real zpos, const IntVect& cell_indices, const GpuArray<Real,3>& dx, const GpuArray<Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding faces are at x = i, i+1; y = j, j+1; z = k, k+1
-
-   const IntVect cell_indices = {
-      get_pos_index(xpos, dx[0], dom_min[0], 1),
-      get_pos_index(ypos, dx[1], dom_min[1], 1),
-      get_pos_index(zpos, dx[2], dom_min[2], 1)
-   };
    
-   return face2r(xface_array, yface_array, zface_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
+   const std::array<std::array<Real,2>,3> weights = {
+      CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
+      CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
+      CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1)
+   };
+
+   std::array<Real,3> ret = {0,0,0};
+   for (int ii=0; ii<2; ++ii) {
+      for (int jj=0; jj<2; ++jj) {
+         ret[0] += xedge_array(cell_indices[0], cell_indices[1]+ii, cell_indices[2]+jj)*weights[1][ii]*weights[2][jj];
+         ret[0] += yedge_array(cell_indices[0]+jj, cell_indices[1], cell_indices[2]+ii)*weights[2][ii]*weights[0][jj];
+         ret[0] += zedge_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2])*weights[0][ii]*weights[1][jj];
+      }
+   }
+   
+   return ret;
 }
 
-// Diagnostics: Compute cell Magnetic and Electric energy - Output is MultiFab with three components - B energy, E energy, Total energy
+// Diagnostics: Compute cell Magnetic and Electric energy density - Output is MultiFab with three components - B energy, E energy, Total energy
 // TODO: Add Particle kinetic energies after particles added
-void compute_EM_energy(MultiFab& Energy_c, const MultiFab& B_c, const MultiFab& E_c) {
+void compute_EM_energy_density(MultiFab& Energy_c, const MultiFab& B_c, const MultiFab& E_c) {
    for (MFIter mfi(Energy_c); mfi.isValid(); ++mfi) {
-      const Box& bx_c = mfi.fabbox();
+      const Box& bx_c = mfi.tilebox();
       const Array4<const Real>&
          Bc_array = B_c.const_array(mfi),
          Ec_array = E_c.const_array(mfi);
@@ -152,55 +163,105 @@ void compute_EM_energy(MultiFab& Energy_c, const MultiFab& B_c, const MultiFab& 
          Real
             B_mag = math::square(Bc_array(ii,jj,kk,0)) + math::square(Bc_array(ii,jj,kk,1)) + math::square(Bc_array(ii,jj,kk,2)),
             E_mag = math::square(Ec_array(ii,jj,kk,0)) + math::square(Ec_array(ii,jj,kk,1)) + math::square(Ec_array(ii,jj,kk,2));
+
+         B_mag /= PhysConst::mu0*2;
+         E_mag *= PhysConst::eps0/2;
          
-         Energy_c_array(ii,jj,kk,0) += B_mag/(PhysConst::mu0*2);
-         Energy_c_array(ii,jj,kk,1) += E_mag*PhysConst::eps0/2;
-         Energy_c_array(ii,jj,kk,2) += (B_mag/PhysConst::mu0 + E_mag*PhysConst::eps0)/2;
+         Energy_c_array(ii,jj,kk,0) += B_mag;
+         Energy_c_array(ii,jj,kk,1) += E_mag;
+         Energy_c_array(ii,jj,kk,2) += B_mag + E_mag;
       });
    }
 }
 
 // Compute total B energy, component boxes need not match index type
-Real compute_B_energy_total(const MultiFab& B_x, const MultiFab& B_y, const MultiFab& B_z, const Periodicity& period) {
-   Real total_B_energy = 0.0;
-   total_B_energy += B_x.norm2(0, period);
-   total_B_energy += B_y.norm2(0, period);
-   total_B_energy += B_z.norm2(0, period);
-   total_B_energy /= 2*PhysConst::mu0;
+Real compute_B_energy_total(const MultiFab& B_x, const MultiFab& B_y, const MultiFab& B_z, const Geometry& geom) {
+   Real
+      norm = 0,
+      total_B_energy = 0;
+
+   const Periodicity& period = geom.periodicity();
+   const Real dV = math::product(geom.CellSizeArray());
+   
+   norm = B_x.norm2(0, period);
+   total_B_energy += norm*norm;
+
+   norm = B_y.norm2(0, period);
+   total_B_energy += norm*norm;
+
+   norm = B_z.norm2(0, period);
+   total_B_energy += norm*norm;
+   total_B_energy *= dV/(PhysConst::mu0*2);
 
    return total_B_energy;
 }
 
 // Compute total E energy, component boxes need not match index type
-Real compute_E_energy_total(const MultiFab& E_x, const MultiFab& E_y, const MultiFab& E_z, const Periodicity& period) {
-   Real total_E_energy = 0.0;
-   total_E_energy += E_x.norm2(0, period);
-   total_E_energy += E_y.norm2(0, period);
-   total_E_energy += E_z.norm2(0, period);
-   total_E_energy *= PhysConst::eps0/2;
+Real compute_E_energy_total(const MultiFab& E_x, const MultiFab& E_y, const MultiFab& E_z, const Geometry& geom) {
+   Real
+      norm = 0,
+      total_E_energy = 0;
+
+   const Periodicity& period = geom.periodicity();
+   const Real dV = math::product(geom.CellSizeArray());
+   
+   norm = E_x.norm2(0, period);
+   total_E_energy += norm*norm;
+
+   norm = E_y.norm2(0, period);
+   total_E_energy += norm*norm;
+
+   norm = E_z.norm2(0, period);
+   total_E_energy += norm*norm;
+   
+   total_E_energy *= dV*PhysConst::eps0/2;
 
    return total_E_energy;
 }
 
 // Compute total B energy, single MultiFab (matching index type)
-Real compute_B_energy_total(const MultiFab& B, const Periodicity& period) {
-   Real total_B_energy = 0.0;
-   total_B_energy += B.norm2(0, period);
-   total_B_energy += B.norm2(1, period);
-   total_B_energy += B.norm2(2, period);
-   total_B_energy /= PhysConst::mu0;
+Real compute_B_energy_total(const MultiFab& B, const Geometry& geom) {
+   Real
+      norm = 0,
+      total_B_energy = 0;
 
+   const Periodicity& period = geom.periodicity();
+   const Real dV = math::product(geom.CellSizeArray());
+   
+   norm = B.norm2(0, period);
+   total_B_energy += norm*norm;
+   
+   norm = B.norm2(1, period);
+   total_B_energy += norm*norm;
+   
+   norm = B.norm2(2, period);
+   total_B_energy += norm*norm;
+   
+   total_B_energy *= dV/(PhysConst::mu0*2);
+   
    return total_B_energy;
 }
 
-// Compute total E energy,ingle MultiFab (matching index type)
-Real compute_E_energy_total(const MultiFab& E, const Periodicity& period) {
-   Real total_E_energy = 0.0;
-   total_E_energy += E.norm2(0, period);
-   total_E_energy += E.norm2(1, period);
-   total_E_energy += E.norm2(2, period);
-   total_E_energy *= PhysConst::eps0/2;
+// Compute total E energy, single MultiFab (matching index type)
+Real compute_E_energy_total(const MultiFab& E, const Geometry& geom) {
+   Real
+      norm = 0,
+      total_E_energy = 0;
 
+   const Periodicity& period = geom.periodicity();
+   const Real dV = math::product(geom.CellSizeArray());
+   
+   norm = E.norm2(0, period);
+   total_E_energy += norm*norm;
+
+   norm = E.norm2(1, period);
+   total_E_energy += norm*norm;
+
+   norm = E.norm2(2, period);
+   total_E_energy += norm*norm;
+   
+   total_E_energy *= dV*PhysConst::eps0/2;
+   
    return total_E_energy;
 }
 

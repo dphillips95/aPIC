@@ -27,7 +27,6 @@ Author(s): David Phillips, Ilja Honkonen
 
 #include <AMReX_REAL.H>
 #include <AMReX_MultiFab.H>
-#include <AMReX_Print.H>
 
 #include <cmath>
 #include <numeric>
@@ -83,7 +82,7 @@ namespace math {
    }
 }
 
-inline void view_MultiFab(const amrex::MultiFab& mf) {
+inline void view_MultiFab(const amrex::MultiFab& mf, int ind = 0) {
    for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
       const amrex::FArrayBox& mf_data { mf[mfi] };
       
@@ -93,8 +92,14 @@ inline void view_MultiFab(const amrex::MultiFab& mf) {
       
       const std::span<const amrex::Real>
          mf_span(mf_data.dataPtr(0), total_mf*mf.nComp());
-      
-      amrex::Print() << mf_span[0] << std::endl;
+
+      if (ind == -1) {
+         for (int ii=0; ii<total_mf*mf.nComp(); ++ii) {
+            amrex::Print() << mf_span[ii] << std::endl;
+         }
+      } else {
+         amrex::Print() << mf_span[ind] << std::endl;
+      }
    }
 }
 

@@ -134,25 +134,28 @@ T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real x
    // Cell indices (i,j,k) containing given position
    // Surrounding nodes are at x = i, i+1; y = j, j+1; z = k, k+1
    
-   std::array<amrex::Real,2>
-      x_weight = CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
-      y_weight = CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
-      z_weight = CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1);
+   const std::array<std::array<amrex::Real,2>,3> weights = {
+      CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
+      CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
+      CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1)
+   };
 
    T ret{};
    for (int ii=0; ii<2; ++ii) {
+      const amrex::Real x_weight = weights[0][ii];
       for (int jj=0; jj<2; ++jj) {
+         const amrex::Real xy_weight = x_weight*weights[1][jj];
          for (int kk=0; kk<2; ++kk) {
-            const amrex::Real weight = x_weight[ii]*y_weight[jj]*z_weight[kk];
+            const amrex::Real xyz_weight = xy_weight*weights[2][kk];
             const int
                x_index = cell_indices[0]+ii,
                y_index = cell_indices[1]+jj,
                z_index = cell_indices[2]+kk;
             if constexpr (std::is_same_v<T, amrex::Real>) {
-               ret += node_array(x_index,y_index,z_index)*weight;
+               ret += node_array(x_index,y_index,z_index)*xyz_weight;
             } else {
                for (int nn=0; nn<3; ++nn) {
-                  ret[nn] += node_array(x_index,y_index,z_index,nn)*weight;
+                  ret[nn] += node_array(x_index,y_index,z_index,nn)*xyz_weight;
                }
             }
          }
@@ -162,11 +165,13 @@ T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real x
    return ret;
 }
 
-// cell_indices not already given
+// cell_indices not already given; note that these should be nearest cell
+// i.e. call get_pos_index with index type 1
 template <typename T>
 T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding nodes are at x = i, i+1; y = j, j+1; z = k, k+1
+   
    const amrex::IntVect cell_indices = {
       get_pos_index(xpos, dx[0], dom_min[0], 1),
       get_pos_index(ypos, dx[1], dom_min[1], 1),
@@ -176,15 +181,46 @@ T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real x
    return node2r<T>(node_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
 }
 
+// Interpolate face fields to point in cell
 std::array<amrex::Real,3> face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
 
-std::array<amrex::Real,3> face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
+// cell_indices not already given; note that these should be nearest cell
+// i.e. call get_pos_index with index type 1
+inline std::array<amrex::Real,3> face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+   // Cell indices (i,j,k) containing given position
+   // Surrounding faces are at x = i, i+1; y = j, j+1; z = k, k+1
+
+   const amrex::IntVect cell_indices = {
+      get_pos_index(xpos, dx[0], dom_min[0], 1),
+      get_pos_index(ypos, dx[1], dom_min[1], 1),
+      get_pos_index(zpos, dx[2], dom_min[2], 1)
+   };
+   
+   return face2r(xface_array, yface_array, zface_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
+}
+
+std::array<amrex::Real,3> edge2r(const amrex::Array4<const amrex::Real>& xedge_array, const amrex::Array4<const amrex::Real>& yedge_array, const amrex::Array4<const amrex::Real>& zedge_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
+
+// cell_indices not already given; note that these should be nearest cell
+// i.e. call get_pos_index with index type 1
+inline std::array<amrex::Real,3> edge2r(const amrex::Array4<const amrex::Real>& xedge_array, const amrex::Array4<const amrex::Real>& yedge_array, const amrex::Array4<const amrex::Real>& zedge_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+   // Cell indices (i,j,k) containing given position
+   // Surrounding edges are at x = i, i+1; y = j, j+1; z = k, k+1
+
+   const amrex::IntVect cell_indices = {
+      get_pos_index(xpos, dx[0], dom_min[0], 1),
+      get_pos_index(ypos, dx[1], dom_min[1], 1),
+      get_pos_index(zpos, dx[2], dom_min[2], 1)
+   };
+   
+   return edge2r(xedge_array, yedge_array, zedge_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
+}
 
 // Diagnostics
 // Energy_c should be cell-centred with 3 components
-void compute_EM_energy(amrex::MultiFab& Energy_c, const amrex::MultiFab& B_c, const amrex::MultiFab& E_c);
+void compute_EM_energy_density(amrex::MultiFab& Energy_c, const amrex::MultiFab& B_c, const amrex::MultiFab& E_c);
 
-inline amrex::MultiFab compute_EM_energy(const amrex::MultiFab& B_c, const amrex::MultiFab& E_c, const int nghost = -1) {
+inline amrex::MultiFab compute_EM_energy_density(const amrex::MultiFab& B_c, const amrex::MultiFab& E_c, const int nghost = -1) {
    // If number of ghost cells is not given (thus set to -1), copy from input MultiFab
    amrex::IntVect vect_nghost(nghost,nghost,nghost);
    if (nghost == -1) {
@@ -195,15 +231,15 @@ inline amrex::MultiFab compute_EM_energy(const amrex::MultiFab& B_c, const amrex
 
    Energy_c.setVal(0.0);
    
-   compute_EM_energy(Energy_c, B_c, E_c);
+   compute_EM_energy_density(Energy_c, B_c, E_c);
 
    return Energy_c;
 }
 
-amrex::Real compute_B_energy_total(const amrex::MultiFab& B_x, const amrex::MultiFab& B_y, const amrex::MultiFab& B_z, const amrex::Periodicity& period);
-amrex::Real compute_E_energy_total(const amrex::MultiFab& E_x, const amrex::MultiFab& E_y, const amrex::MultiFab& E_z, const amrex::Periodicity& period);
-amrex::Real compute_B_energy_total(const amrex::MultiFab& B, const amrex::Periodicity& period);
-amrex::Real compute_E_energy_total(const amrex::MultiFab& E, const amrex::Periodicity& period);
+amrex::Real compute_B_energy_total(const amrex::MultiFab& B_x, const amrex::MultiFab& B_y, const amrex::MultiFab& B_z, const amrex::Geometry& geom);
+amrex::Real compute_E_energy_total(const amrex::MultiFab& E_x, const amrex::MultiFab& E_y, const amrex::MultiFab& E_z, const amrex::Geometry& geom);
+amrex::Real compute_B_energy_total(const amrex::MultiFab& B, const amrex::Geometry& geom);
+amrex::Real compute_E_energy_total(const amrex::MultiFab& E, const amrex::Geometry& geom);
 
 // Derivative operators
 void curl_e2f(amrex::MultiFab& xface_curl, amrex::MultiFab& yface_curl, amrex::MultiFab& zface_curl, const amrex::MultiFab& xedge_data, const amrex::MultiFab& yedge_data, const amrex::MultiFab& zedge_data, const amrex::GpuArray<amrex::Real,3>& dx);
@@ -342,6 +378,27 @@ inline amrex::MultiFab div_n2c(const amrex::MultiFab& node_data, const amrex::Gp
    div_n2c(cell_div, node_data, dx);
 
    return cell_div;
+}
+
+// Synchronise duplicates then fill boundaries
+inline void sync_mf(amrex::MultiFab& mf, const amrex::Periodicity& period) {
+   mf.OverrideSync(period);
+   mf.FillBoundary(period);
+}
+
+// Sum up and synchronise duplicates
+// Since values are summed, ensure contributions are not double counted
+// This should only be needed after accumulating particle data (?)
+inline void sum_mf(amrex::MultiFab& mf, const amrex::Periodicity& period) {
+   mf.SumBoundary(period);
+   mf.OverrideSync(period);
+}
+
+// Sum up and synchronise duplicates, then fill boundaries
+inline void sumFill_mf(amrex::MultiFab& mf, const amrex::Periodicity& period) {
+   mf.SumBoundary(period);
+   mf.OverrideSync(period);
+   mf.FillBoundary(period);
 }
 
 // Check symmetry in given direction (i.e. check if constant along given direction(s)

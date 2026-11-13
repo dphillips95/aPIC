@@ -22,15 +22,15 @@ License along with this program. If not, see
 Author(s): David Phillips
 */
 
+#ifndef OUTPUT_H_
+#define OUTPUT_H_
+
 #include <gmres.h>
 #include <particles.h>
 
 #include <AMReX_REAL.H>
 
 #include <vector>
-
-#ifndef OUTPUT_H_
-#define OUTPUT_H_
 
 void initialise_datalog(std::ofstream& datalog);
 
