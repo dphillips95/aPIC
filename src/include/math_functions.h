@@ -26,7 +26,7 @@ Author(s): David Phillips, Ilja Honkonen
 #define MATH_FUNCTIONS_H_
 
 #include <AMReX_REAL.H>
-#include <AMReX_MultiFab.H>
+#include <AMReX_RealVect.H>
 
 #include <cmath>
 #include <numeric>
@@ -80,26 +80,15 @@ namespace math {
       for (const auto& y: x) ret *= y;
       return ret;
    }
-}
 
-inline void view_MultiFab(const amrex::MultiFab& mf, int ind = 0) {
-   for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
-      const amrex::FArrayBox& mf_data { mf[mfi] };
-      
-      const amrex::IntVect len_mf = mf_data.length();
-      
-      const int total_mf = math::product(len_mf);
-      
-      const std::span<const amrex::Real>
-         mf_span(mf_data.dataPtr(0), total_mf*mf.nComp());
-
-      if (ind == -1) {
-         for (int ii=0; ii<total_mf*mf.nComp(); ++ii) {
-            amrex::Print() << mf_span[ii] << std::endl;
-         }
-      } else {
-         amrex::Print() << mf_span[ind] << std::endl;
-      }
+   // Compute cross product c = a X b
+   amrex::RealVect cross(auto& a, auto& b) {
+      amrex::RealVect tmp = {
+         a[1]*b[2] - a[2]*b[1],
+         a[2]*b[0] - a[0]*b[2],
+         a[0]*b[1] - a[1]*b[0]
+      };
+      return tmp;
    }
 }
 

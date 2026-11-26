@@ -7,3 +7,4 @@ CEXE_sources += operators.cpp
 CEXE_sources += gmres.cpp
 CEXE_sources += particles.cpp
 CEXE_sources += output.cpp
+CEXE_sources += diagnostics.cpp

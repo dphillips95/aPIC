@@ -41,8 +41,8 @@ void node2cell(MultiFab& cell_data, const MultiFab& node_data) {
    
    for (MFIter mfi(cell_data); mfi.isValid(); ++mfi) {
       const Box& bx_c = mfi.validbox();
-      const Array4<const Real>& n_array = node_data.const_array(mfi);
-      const Array4<Real>& c_array = cell_data.array(mfi);
+      const Array4<const Real>& n_array { node_data.const_array(mfi) };
+      const Array4<Real>&       c_array { cell_data.array(mfi)       };
 
       ParallelFor(bx_c, nvar, [&](int ii, int jj, int kk, int nn) {
          c_array(ii,jj,kk,nn) += n_array(ii,  jj,  kk,  nn);
@@ -62,11 +62,10 @@ void node2cell(MultiFab& cell_data, const MultiFab& node_data) {
 void face2cell(MultiFab& cell_data, const MultiFab& xface_data, const MultiFab& yface_data, const MultiFab& zface_data) {
    for (MFIter mfi(cell_data); mfi.isValid(); ++mfi) {
       const Box& bx_c = mfi.validbox();
-      const Array4<const Real>&
-         f_array_x = xface_data.const_array(mfi),
-         f_array_y = yface_data.const_array(mfi),
-         f_array_z = zface_data.const_array(mfi);
-      const Array4<Real>& c_array = cell_data.array(mfi);
+      const Array4<const Real>& f_array_x { xface_data.const_array(mfi) };
+      const Array4<const Real>& f_array_y { yface_data.const_array(mfi) };
+      const Array4<const Real>& f_array_z { zface_data.const_array(mfi) };
+      const Array4<Real>&       c_array   {  cell_data.array(mfi)       };
 
       ParallelFor(bx_c, [&](int ii, int jj, int kk) {
          c_array(ii,jj,kk,0) += (f_array_x(ii,  jj,  kk  ) + f_array_x(ii+1,jj,  kk  ))/2;
@@ -83,11 +82,10 @@ void node2edge(MultiFab& xedge_data, MultiFab& yedge_data, MultiFab& zedge_data,
          bx_ex = mfi.tilebox(AMReXConst::btype_ex),
          bx_ey = mfi.tilebox(AMReXConst::btype_ey),
          bx_ez = mfi.tilebox(AMReXConst::btype_ez);
-      const Array4<const Real>& n_array = node_data.const_array(mfi);
-      const Array4<Real>&
-         e_array_x = xedge_data.array(mfi),
-         e_array_y = yedge_data.array(mfi),
-         e_array_z = zedge_data.array(mfi);
+      const Array4<const Real>& n_array   {  node_data.const_array(mfi) };
+      const Array4<Real>&       e_array_x { xedge_data.array(mfi)       };
+      const Array4<Real>&       e_array_y { yedge_data.array(mfi)       };
+      const Array4<Real>&       e_array_z { zedge_data.array(mfi)       };
       
       ParallelFor(bx_ex, [&](int ii, int jj, int kk) {
          e_array_x(ii,jj,kk) += (n_array(ii,  jj,  kk,  0) + n_array(ii+1,jj,  kk,  0))/2;
@@ -105,17 +103,18 @@ void node2edge(MultiFab& xedge_data, MultiFab& yedge_data, MultiFab& zedge_data,
 
 // Interpolate vector face data to position r; input is Array4 not MultiFab
 // so position must be inside box real bounds
-std::array<Real,3> face2r(const Array4<const Real>& xface_array, const Array4<const Real>& yface_array, const Array4<const Real>& zface_array, const Real xpos, const Real ypos, const Real zpos, const IntVect& cell_indices, const GpuArray<Real,3>& dx, const GpuArray<Real,3>& dom_min) {
+RealVect face2r(const Array4<const Real>& xface_array, const Array4<const Real>& yface_array, const Array4<const Real>& zface_array, const RealVect& loc, const IntVect& cell_indices, const GpuArray<Real,3>& dx, const GpuArray<Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding faces are at x = i, i+1; y = j, j+1; z = k, k+1
    
-   const std::array<std::array<Real,2>,3> weights = {
-      CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
-      CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
-      CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1)
-   };
+   // const std::array<std::array<Real,2>,3> weights = {
+   //    CIC_weights_1D(loc[0], dx[0], cell_indices[0], dom_min[0], 1),
+   //    CIC_weights_1D(loc[1], dx[1], cell_indices[1], dom_min[1], 1),
+   //    CIC_weights_1D(loc[2], dx[2], cell_indices[2], dom_min[2], 1)
+   // };
+   const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(loc, dx, cell_indices, dom_min, 1);
 
-   std::array<Real,3> ret = {0,0,0};
+   RealVect ret = {0,0,0};
    for (int ii=0; ii<2; ++ii) {
       ret[0] += xface_array(cell_indices[0]+ii, cell_indices[1], cell_indices[2])*weights[0][ii];
       ret[1] += yface_array(cell_indices[0], cell_indices[1]+ii, cell_indices[2])*weights[1][ii];
@@ -127,22 +126,23 @@ std::array<Real,3> face2r(const Array4<const Real>& xface_array, const Array4<co
 
 // Interpolate vector face data to position r; input is Array4 not MultiFab
 // so position must be inside box real bounds
-std::array<Real,3> edge2r(const Array4<const Real>& xedge_array, const Array4<const Real>& yedge_array, const Array4<const Real>& zedge_array, const Real xpos, const Real ypos, const Real zpos, const IntVect& cell_indices, const GpuArray<Real,3>& dx, const GpuArray<Real,3>& dom_min) {
+RealVect edge2r(const Array4<const Real>& xedge_array, const Array4<const Real>& yedge_array, const Array4<const Real>& zedge_array, const RealVect& loc, const IntVect& cell_indices, const GpuArray<Real,3>& dx, const GpuArray<Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding faces are at x = i, i+1; y = j, j+1; z = k, k+1
    
-   const std::array<std::array<Real,2>,3> weights = {
-      CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
-      CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
-      CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1)
-   };
+   // const std::array<std::array<Real,2>,3> weights = {
+   //    CIC_weights_1D(loc[0], dx[0], cell_indices[0], dom_min[0], 1),
+   //    CIC_weights_1D(loc[1], dx[1], cell_indices[1], dom_min[1], 1),
+   //    CIC_weights_1D(loc[2], dx[2], cell_indices[2], dom_min[2], 1)
+   // };
+   const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(loc, dx, cell_indices, dom_min, 1);
 
-   std::array<Real,3> ret = {0,0,0};
+   RealVect ret = {0,0,0};
    for (int ii=0; ii<2; ++ii) {
       for (int jj=0; jj<2; ++jj) {
          ret[0] += xedge_array(cell_indices[0], cell_indices[1]+ii, cell_indices[2]+jj)*weights[1][ii]*weights[2][jj];
-         ret[0] += yedge_array(cell_indices[0]+jj, cell_indices[1], cell_indices[2]+ii)*weights[2][ii]*weights[0][jj];
-         ret[0] += zedge_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2])*weights[0][ii]*weights[1][jj];
+         ret[1] += yedge_array(cell_indices[0]+jj, cell_indices[1], cell_indices[2]+ii)*weights[2][ii]*weights[0][jj];
+         ret[2] += zedge_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2])*weights[0][ii]*weights[1][jj];
       }
    }
    
@@ -154,10 +154,9 @@ std::array<Real,3> edge2r(const Array4<const Real>& xedge_array, const Array4<co
 void compute_EM_energy_density(MultiFab& Energy_c, const MultiFab& B_c, const MultiFab& E_c) {
    for (MFIter mfi(Energy_c); mfi.isValid(); ++mfi) {
       const Box& bx_c = mfi.tilebox();
-      const Array4<const Real>&
-         Bc_array = B_c.const_array(mfi),
-         Ec_array = E_c.const_array(mfi);
-      const Array4<Real>& Energy_c_array = Energy_c.array(mfi);
+      const Array4<const Real>& Bc_array {      B_c.const_array(mfi) };
+      const Array4<const Real>& Ec_array {      E_c.const_array(mfi) };
+      const Array4<Real>& Energy_c_array { Energy_c.array(mfi)       };
       
       ParallelFor(bx_c, [&](int ii, int jj, int kk) {
          Real
@@ -272,14 +271,12 @@ void curl_e2f(MultiFab& xface_curl, MultiFab& yface_curl, MultiFab& zface_curl, 
          bx_fx = mfi.tilebox(AMReXConst::btype_fx),
          bx_fy = mfi.tilebox(AMReXConst::btype_fy),
          bx_fz = mfi.tilebox(AMReXConst::btype_fz);
-      const Array4<const Real>&
-         e_array_x = xedge_data.const_array(mfi),
-         e_array_y = yedge_data.const_array(mfi),
-         e_array_z = zedge_data.const_array(mfi);
-      const Array4<Real>&
-         fc_array_x = xface_curl.array(mfi),
-         fc_array_y = yface_curl.array(mfi),
-         fc_array_z = zface_curl.array(mfi);
+      const Array4<const Real>& e_array_x { xedge_data.const_array(mfi) };
+      const Array4<const Real>& e_array_y { yedge_data.const_array(mfi) };
+      const Array4<const Real>& e_array_z { zedge_data.const_array(mfi) };
+      const Array4<Real>&      fc_array_x { xface_curl.array(mfi)       };
+      const Array4<Real>&      fc_array_y { yface_curl.array(mfi)       };
+      const Array4<Real>&      fc_array_z { zface_curl.array(mfi)       };
       
       ParallelFor(bx_fx, [&](int ii, int jj, int kk) {
          fc_array_x(ii,jj,kk) += (e_array_z(ii,  jj+1,kk  ) - e_array_z(ii,  jj,  kk  ))/dx[1];
@@ -307,12 +304,10 @@ void curl_n2f(MultiFab& xface_curl, MultiFab& yface_curl, MultiFab& zface_curl, 
          bx_fx = mfi.tilebox(AMReXConst::btype_fx),
          bx_fy = mfi.tilebox(AMReXConst::btype_fy),
          bx_fz = mfi.tilebox(AMReXConst::btype_fz);
-      const Array4<const Real>&
-         n_array = node_data.const_array(mfi);
-      const Array4<Real>&
-         fc_array_x = xface_curl.array(mfi),
-         fc_array_y = yface_curl.array(mfi),
-         fc_array_z = zface_curl.array(mfi);
+      const Array4<const Real>& n_array   {  node_data.const_array(mfi) };
+      const Array4<Real>&      fc_array_x { xface_curl.array(mfi)       };
+      const Array4<Real>&      fc_array_y { yface_curl.array(mfi)       };
+      const Array4<Real>&      fc_array_z { zface_curl.array(mfi)       };
       
       ParallelFor(bx_fx, [&](int ii, int jj, int kk) {
          fc_array_x(ii,jj,kk) += fact*(n_array(ii,  jj+1,kk,  2) + n_array(ii,  jj+1,kk+1,2))/(2*dx[1]);
@@ -341,11 +336,10 @@ void curl_n2f(MultiFab& xface_curl, MultiFab& yface_curl, MultiFab& zface_curl, 
 void curl_f2n(MultiFab& node_curl, const MultiFab& xface_data, const MultiFab& yface_data, const MultiFab& zface_data, const GpuArray<Real,3>& dx, Real fact) {
    for (MFIter mfi(node_curl); mfi.isValid(); ++mfi) {
       const Box& bx_n = mfi.validbox();
-      const Array4<const Real>&
-         f_array_x = xface_data.const_array(mfi),
-         f_array_y = yface_data.const_array(mfi),
-         f_array_z = zface_data.const_array(mfi);
-      const Array4<Real>& nc_array = node_curl.array(mfi);
+      const Array4<const Real>& f_array_x { xface_data.const_array(mfi) };
+      const Array4<const Real>& f_array_y { yface_data.const_array(mfi) };
+      const Array4<const Real>& f_array_z { zface_data.const_array(mfi) };
+      const Array4<Real>&      nc_array   {  node_curl.array(mfi)       };
       
       ParallelFor(bx_n, [&](int ii, int jj, int kk) {
          nc_array(ii,jj,kk,0) -= fact*(f_array_y(ii-1,jj,  kk  ) - f_array_y(ii-1,jj,  kk-1))/(2*dx[2]);
@@ -370,11 +364,10 @@ void curl_f2n(MultiFab& node_curl, const MultiFab& xface_data, const MultiFab& y
 void div_f2c(MultiFab& cell_div, const MultiFab& xface_data, const MultiFab& yface_data, const MultiFab& zface_data, const GpuArray<Real,3>& dx) {
    for (MFIter mfi(cell_div); mfi.isValid(); ++mfi) {
       const Box& bx_n = mfi.validbox();
-      const Array4<const Real>&
-         f_array_x = xface_data.const_array(mfi),
-         f_array_y = yface_data.const_array(mfi),
-         f_array_z = zface_data.const_array(mfi);
-      const Array4<Real>& cd_array = cell_div.array(mfi);
+      const Array4<const Real>& f_array_x { xface_data.const_array(mfi) };
+      const Array4<const Real>& f_array_y { yface_data.const_array(mfi) };
+      const Array4<const Real>& f_array_z { zface_data.const_array(mfi) };
+      const Array4<Real>&      cd_array   {   cell_div.array(mfi)       };
       
       ParallelFor(bx_n, [&](int ii, int jj, int kk) {
          cd_array(ii,jj,kk) += (f_array_x(ii+1,jj  ,kk  ) - f_array_x(ii  ,jj  ,kk  ))/dx[0];
@@ -388,8 +381,8 @@ void div_f2c(MultiFab& cell_div, const MultiFab& xface_data, const MultiFab& yfa
 void div_n2c(MultiFab& cell_div, const MultiFab& node_data, const GpuArray<Real,3>& dx) {
    for (MFIter mfi(cell_div); mfi.isValid(); ++mfi) {
       const Box& bx_n = mfi.validbox();
-      const Array4<const Real>& n_array = node_data.const_array(mfi);
-      const Array4<Real>& cd_array = cell_div.array(mfi);
+      const Array4<const Real>& n_array  { node_data.const_array(mfi) };
+      const Array4<Real>&      cd_array  {  cell_div.array(mfi)       };
       
       ParallelFor(bx_n, [&](int ii, int jj, int kk) {
          cd_array(ii,jj,kk) += (n_array(ii+1,jj  ,kk  ,0) - n_array(ii  ,jj  ,kk  ,0))/(4*dx[0]);
@@ -423,7 +416,7 @@ bool sym_test(const MultiFab& mf, const IntVect& dir) {
    
    for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
       const Box& bx = mfi.validbox();
-      const Array4<const Real>& dat = mf.const_array(mfi);
+      const Array4<const Real>& dat { mf.const_array(mfi) };
       const Dim3&
          int_min = lbound(bx),
          int_max = ubound(bx);

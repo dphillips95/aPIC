@@ -36,6 +36,32 @@ Author(s): David Phillips, Ilja Honkonen
 
 using namespace amrex;
 
+void view_Particles(const std::vector<myPContainer>& pContainer_list, const std::vector<Population>& pop_list) {
+   constexpr int lev = 0;
+   
+   for (size_t nn=0; nn<pContainer_list.size(); ++nn) {
+      auto& pContainer = pContainer_list[nn];
+      const auto pop = pop_list[nn];
+      Print() << "Species " << nn+1 << std::endl
+              << "q: " << pop.charge << std::endl
+              << "m: " << pop.mass << std::endl;
+      for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
+         const myAoS& particles = pti.GetArrayOfStructs();
+         
+         for (const myPType& p : particles) {
+            Print() << "r: " << p.pos(0) << ", "
+                    << p.pos(1) << ", "
+                    << p.pos(2) << std::endl
+                    << "v: " << p.rdata(pExtra_real_ind::vx_i) << ", "
+                    << p.rdata(pExtra_real_ind::vy_i) << ", "
+                    << p.rdata(pExtra_real_ind::vz_i) << std::endl
+                    << "w: " << p.rdata(pExtra_real_ind::weight_i)
+                    << std::endl;
+         }
+      }
+   }
+}
+
 // Each cell filled with macro pulls from uniform distribution in position
 // Thus slightly different from macro*N_cells pull over whole domain
 // i.e. particle positions not actually identically distributed
@@ -59,13 +85,13 @@ void uniform_injector(myPContainer& pContainer, const Population& pop) {
       ParallelFor(bx_c, [&](int ii, int jj, int kk) {
          const GpuArray<Real,3> r_min = {
             ii*dx[0] + dom_min[0],
-            0,//jj*dx[1] + dom_min[1],
-            0//kk*dx[2] + dom_min[2]
+            jj*dx[1] + dom_min[1],
+            kk*dx[2] + dom_min[2]
          };
          const GpuArray<Real,3> r_max = {
             (ii+1)*dx[0] + dom_min[0],
-            0,//(jj+1)*dx[1] + dom_min[1],
-            0//(kk+1)*dx[2] + dom_min[2],
+            (jj+1)*dx[1] + dom_min[1],
+            (kk+1)*dx[2] + dom_min[2],
          };
          
          fill_particles_cell(parts, pop.macro, pop.vth, pop.velocity, weight, r_min, r_max);
@@ -77,21 +103,31 @@ void uniform_injector(myPContainer& pContainer, const Population& pop) {
 
 // Add n = count particles with given parameters within range
 void fill_particles_cell(myPTile& parts, const size_t count, const Real vth, const std::vector<Real> velocity, const Real weight, GpuArray<Real,3> r_min, GpuArray<Real,3> r_max) {
+   static int ind = 0;
    for (size_t ii=0; ii<count; ++ii) {
-      myPType particle;
+      myPType particle{};
       particle.id() = myPType::NextID();
       particle.cpu() = amrex::ParallelDescriptor::MyProc();
-      for (int nn=0; nn<1; ++nn) {
+      // for (int nn=0; nn<1; ++nn) {
+      //    if (ind%2 == 0) {
+      //       particle.pos(nn) = (r_max[nn] - r_min[nn])/4 + r_min[nn];
+      //    } else {
+      //       particle.pos(nn) = 7*(r_max[nn] - r_min[nn])/8 + r_min[nn];
+      //    }
+      //    // particle.pos(nn) = (r_max[nn] + r_min[nn])/2;
+      //    // particle.pos(nn) = Random()*(r_max[nn] - r_min[nn]) + r_min[nn];
+      // }
+      // particle.pos(1) = (r_max[1] + r_min[1])/2;
+      // particle.pos(2) = (r_max[2] + r_min[2])/2;
+      for (int nn=0; nn<3; ++nn) {
          particle.pos(nn) = Random()*(r_max[nn] - r_min[nn]) + r_min[nn];
          particle.rdata(pExtra_real_ind::vx_i + nn) = RandomNormal(velocity[nn], vth);
-      }
-      for (int nn=1; nn<3; ++nn) {
-         particle.pos(nn) = (r_max[nn] + r_min[nn])/2;
       }
       particle.rdata(pExtra_real_ind::weight_i) = weight;
 
       parts.push_back(particle);
    }
+   ind += 1;
 }
 
 // Move particles according to velocity
@@ -122,34 +158,53 @@ void particleAccelerator(myPContainer& pContainer, const MultiFab& B_fx, const M
    for (myPIter pti(pContainer,lev); pti.isValid(); ++pti) {
       myAoS& particles = pti.GetArrayOfStructs();
       
-      const Array4<const Real>& B_fx_array = B_fx.const_array(pti);
-      const Array4<const Real>& B_fy_array = B_fy.const_array(pti);
-      const Array4<const Real>& B_fz_array = B_fz.const_array(pti);
-      const Array4<const Real>& E_n_array = E_n.const_array(pti);
+      const Array4<const Real>& B_fx_array { B_fx.const_array(pti) };
+      const Array4<const Real>& B_fy_array { B_fy.const_array(pti) };
+      const Array4<const Real>& B_fz_array { B_fz.const_array(pti) };
+      const Array4<const Real>&  E_n_array {  E_n.const_array(pti) };
+
+      // Print() << node2r<RealVect>(E_n_array, {0, 0, 0}, dx, dom_min) << std::endl;
+      // for (int xi=0; xi<3; ++xi) {
+      //    for (int yi=0; yi<3; ++yi) {
+      //       for (int zi=0; zi<3; ++zi) {
+      //          RealVect pos = {
+      //             dom_min[0] + xi*dx[0]/4,
+      //             dom_min[1] + yi*dx[1]/4,
+      //             dom_min[2] + zi*dx[2]/4
+      //          };
+      //          Print() << xi << ", " << yi << ", " << zi << ": " << node2r<RealVect>(E_n_array, pos, dx, dom_min) << std::endl;
+      //       }
+      //    }
+      // }
       
       for (myPType& p : particles) {
-         std::array<Real,3> B_p = face2r(B_fx_array, B_fy_array, B_fz_array, p.pos(0), p.pos(1), p.pos(2), dx, dom_min);
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1);
+         
+         RealVect B_p = face2r(B_fx_array, B_fy_array, B_fz_array, pos, cell_indices, dx, dom_min);
+         const RealVect E_p = node2r<RealVect>(E_n_array, pos, cell_indices, dx, dom_min);
+
          for (Real& val : B_p) {
             // Rescale magnetic field by beta = dt*phi*q_p/m_p
             val *= beta;
          }
-         const std::array<Real,3> E_p = node2r<std::array<Real,3>>(E_n_array, p.pos(0), p.pos(1), p.pos(2), dx, dom_min);
          
          // const std::array<Real,9> alpha = compute_alpha_arr(B_p);
          const matrix<Real,3,3> alpha = compute_alpha(B_p);
          
-         const std::array<Real,3> v_acc = {
+         const RealVect v_acc = {
             p.rdata(pExtra_real_ind::vx_i) + beta*E_p[0],
             p.rdata(pExtra_real_ind::vy_i) + beta*E_p[1],
             p.rdata(pExtra_real_ind::vz_i) + beta*E_p[2]
          };
          
-         // const std::array<Real,3> alpha_v = {
+         // const RealVect alpha_v = {
          //    alpha[0]*vx_acc + alpha[1]*vy_acc + alpha[2]*vz_acc,
          //    alpha[3]*vx_acc + alpha[4]*vy_acc + alpha[5]*vz_acc,
          //    alpha[6]*vx_acc + alpha[7]*vy_acc + alpha[8]*vz_acc
          // };
-         const std::array<Real,3> alpha_v = alpha.mmult(v_acc);
+         const RealVect alpha_v = alpha.mmult(v_acc);
          
          p.rdata(pExtra_real_ind::vx_i) *= 1 - 1/phi;
          p.rdata(pExtra_real_ind::vy_i) *= 1 - 1/phi;
@@ -179,22 +234,26 @@ void compute_j(MultiFab& j, const myPContainer& pContainer, const Real pop_charg
    for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
       const myAoS& particles = pti.GetArrayOfStructs();
       
-      const Array4<Real>& j_array = j.array(pti);
-      
+      const Array4<Real>& j_array { j.array(pti) };
+            
       for (const myPType& p : particles) {
-         const IntVect cell_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
-         };
+         const RealVect pos = {p.pos(0),p.pos(1),p.pos(2)};
          
-         const std::array<std::array<Real,2>,3> weights = {
-            CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
-            CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
-            CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
-         };
+         // const IntVect cell_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
+         // };
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1);
          
-         const std::array<Real,3> v_i = {
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
+         //    CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
+         //    CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, cell_indices, dom_min, 1);
+         
+         const RealVect v_i = {
             p.rdata(pExtra_real_ind::vx_i),
             p.rdata(pExtra_real_ind::vy_i),
             p.rdata(pExtra_real_ind::vz_i)
@@ -210,13 +269,19 @@ void compute_j(MultiFab& j, const myPContainer& pContainer, const Real pop_charg
          // so cache intermediates as x_weight etc.
          const Real tmp = mf_factor*p.rdata(pExtra_real_ind::weight_i);
          for (int ii=0; ii<2; ++ii) {
+            const int x_ind = cell_indices[0]+ii;
             const Real x_weight = tmp*weights[0][ii];
+            
             for (int jj=0; jj<2; ++jj) {
+               const int y_ind = cell_indices[1]+jj;
                const Real xy_weight = x_weight*weights[1][jj];
+               
                for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = cell_indices[2]+kk;
                   const Real xyz_weight = xy_weight*weights[2][kk];
+                  
                   for (int nn=0; nn<3; ++nn) {
-                     j_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2]+kk, nn) += xyz_weight*v_i[nn];
+                     j_array(x_ind, y_ind, z_ind, nn) += xyz_weight*v_i[nn];
                      // += factor*p.rdata(pExtra_real_ind::weight_i)*weights[0][ii]*weights[1][jj]*weights[2][kk]*v_i[nn];
                   }
                }
@@ -243,31 +308,36 @@ void compute_jHat(MultiFab& jHat, const Real beta, const MultiFab& B_fx, const M
    for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
       const myAoS& particles = pti.GetArrayOfStructs();
       
-      const Array4<Real>& jHat_array = jHat.array(pti);
-      const Array4<const Real>& B_fx_array = B_fx.const_array(pti);
-      const Array4<const Real>& B_fy_array = B_fy.const_array(pti);
-      const Array4<const Real>& B_fz_array = B_fz.const_array(pti);
+      const Array4<Real>&       jHat_array { jHat.array(pti)       };
+      const Array4<const Real>& B_fx_array { B_fx.const_array(pti) };
+      const Array4<const Real>& B_fy_array { B_fy.const_array(pti) };
+      const Array4<const Real>& B_fz_array { B_fz.const_array(pti) };
       
       for (const myPType& p : particles) {
-         const IntVect cell_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
-         };
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
          
-         const std::array<std::array<Real,2>,3> weights = {
-            CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
-            CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
-            CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
-         };
+         // const IntVect cell_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
+         // };
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1);
          
-         std::array<Real,3> B_p = face2r(B_fx_array, B_fy_array, B_fz_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
+         //    CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
+         //    CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, cell_indices, dom_min, 1);
+         
+         RealVect B_p = face2r(B_fx_array, B_fy_array, B_fz_array, pos, cell_indices, dx, dom_min);
+         
          for (Real& val : B_p) {
             // Rescale magnetic field by beta = dt*phi*q_p/m_p
             val *= beta;
          }
 
-         const std::array<Real,3> v_i = {
+         const RealVect v_i = {
             p.rdata(pExtra_real_ind::vx_i),
             p.rdata(pExtra_real_ind::vy_i),
             p.rdata(pExtra_real_ind::vz_i)
@@ -276,13 +346,13 @@ void compute_jHat(MultiFab& jHat, const Real beta, const MultiFab& B_fx, const M
          // const std::array<Real,9> alpha = compute_alpha(B_p);
          const matrix<Real,3,3> alpha = compute_alpha(B_p);
 
-         // const std::array<Real,3> alpha_v = {
+         // const RealVect alpha_v = {
          //    alpha[0]*p.rdata(pExtra_real_ind::vx_i) + alpha[1]*p.rdata(pExtra_real_ind::vy_i) + alpha[2]*p.rdata(pExtra_real_ind::vz_i),
          //    alpha[3]*p.rdata(pExtra_real_ind::vx_i) + alpha[4]*p.rdata(pExtra_real_ind::vy_i) + alpha[5]*p.rdata(pExtra_real_ind::vz_i),
          //    alpha[6]*p.rdata(pExtra_real_ind::vx_i) + alpha[7]*p.rdata(pExtra_real_ind::vy_i) + alpha[8]*p.rdata(pExtra_real_ind::vz_i)
          // };
          
-         const std::array<Real,3> alpha_v = alpha.mmult(v_i);
+         const RealVect alpha_v = alpha.mmult(v_i);
 
          // tmp is total particle value (spread over nodes)
          // so after this the sum of mf should change by tmp
@@ -294,14 +364,20 @@ void compute_jHat(MultiFab& jHat, const Real beta, const MultiFab& B_fx, const M
          // so cache intermediates as x_weight etc.
          const Real tmp = mf_factor*p.rdata(pExtra_real_ind::weight_i);
          for (int ii=0; ii<2; ++ii) {
+            const int x_ind = cell_indices[0]+ii;
             const Real x_weight = tmp*weights[0][ii];
+            
             for (int jj=0; jj<2; ++jj) {
+               const int y_ind = cell_indices[1]+jj;
                const Real xy_weight = x_weight*weights[1][jj];
+               
                for (int kk=0; kk<2; ++kk) {
-                  const Real xyz_weight = xy_weight*weights[2][jj];
+                  const int z_ind = cell_indices[2]+kk;
+                  const Real xyz_weight = xy_weight*weights[2][kk];
+                  
                   for (int nn=0; nn<3; ++nn) {
-                     jHat_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2]+kk, nn) += xyz_weight*alpha_v[nn];
-                     // += tmp**alpha_v[nn];
+                     jHat_array(x_ind, y_ind, z_ind, nn) += xyz_weight*alpha_v[nn];
+                     // += tmp*weights[0][ii]*weights[1][jj]*weights[2][kk]*alpha_v[nn];
                   }
                }
             }
@@ -327,48 +403,53 @@ void compute_jHat_star(MultiFab& jHat_star, const Real beta, const MultiFab& B_f
    for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
       const myAoS& particles = pti.GetArrayOfStructs();
       
-      const Array4<Real>& jHat_star_array = jHat_star.array(pti);
-      const Array4<const Real>& B_fx_array = B_fx.const_array(pti);
-      const Array4<const Real>& B_fy_array = B_fy.const_array(pti);
-      const Array4<const Real>& B_fz_array = B_fz.const_array(pti);
-      const Array4<const Real>& E_n_array = E_n.const_array(pti);
+      const Array4<Real>&  jHat_star_array { jHat_star.array(pti)       };
+      const Array4<const Real>& B_fx_array {      B_fx.const_array(pti) };
+      const Array4<const Real>& B_fy_array {      B_fy.const_array(pti) };
+      const Array4<const Real>& B_fz_array {      B_fz.const_array(pti) };
+      const Array4<const Real>&  E_n_array {       E_n.const_array(pti) };
       
       for (const myPType& p : particles) {
-         const IntVect cell_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
-         };
-
-         const std::array<std::array<Real,2>,3> weights = {
-            CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
-            CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
-            CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
-         };
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
          
-         std::array<Real,3> B_p = face2r(B_fx_array, B_fy_array, B_fz_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
+         // const IntVect cell_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
+         // };
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1);
+
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
+         //    CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
+         //    CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, cell_indices, dom_min, 1);
+         
+         RealVect B_p = face2r(B_fx_array, B_fy_array, B_fz_array, pos, cell_indices, dx, dom_min);
+         const RealVect E_p = node2r<RealVect>(E_n_array, pos, cell_indices, dx, dom_min);
+
          for (Real& val : B_p) {
             // Rescale magnetic field by beta = dt*phi*q_p/m_p
             val *= beta;
          }
-         const std::array<Real,3> E_p = node2r<std::array<Real,3>>(E_n_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
          
          // const std::array<Real,9> alpha = compute_alpha(B_p);
          const matrix<Real,3,3> alpha = compute_alpha(B_p);
          
-         const std::array<Real,3> v_star = {
+         const RealVect v_star = {
             factors[0]*p.rdata(pExtra_real_ind::vx_i) + factors[1]*beta*E_p[0],
             factors[0]*p.rdata(pExtra_real_ind::vy_i) + factors[1]*beta*E_p[1],
             factors[0]*p.rdata(pExtra_real_ind::vz_i) + factors[1]*beta*E_p[2]
          };
          
-         // const std::array<Real,3> alpha_v = {
+         // const RealVect alpha_v = {
          //    alpha[0]*vx_star + alpha[1]*vy_star + alpha[2]*vz_star,
          //    alpha[3]*vx_star + alpha[4]*vy_star + alpha[5]*vz_star,
          //    alpha[6]*vx_star + alpha[7]*vy_star + alpha[8]*vz_star
          // };
          
-         const std::array<Real,3> alpha_v = alpha.mmult(v_star);
+         const RealVect alpha_v = alpha.mmult(v_star);
 
          // tmp is total particle value (spread over nodes)
          // so after this the sum of mf should change by tmp
@@ -380,13 +461,19 @@ void compute_jHat_star(MultiFab& jHat_star, const Real beta, const MultiFab& B_f
          // so cache intermediates as x_weight etc.
          const Real tmp = mf_factor*p.rdata(pExtra_real_ind::weight_i);
          for (int ii=0; ii<2; ++ii) {
+            const int x_ind = cell_indices[0]+ii;
             const Real x_weight = tmp*weights[0][ii];
+            
             for (int jj=0; jj<2; ++jj) {
+               const int y_ind = cell_indices[1]+jj;
                const Real xy_weight = x_weight*weights[1][jj];
+               
                for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = cell_indices[2]+kk;
                   const Real xyz_weight = xy_weight*weights[2][kk];
+                  
                   for (int nn=0; nn<3; ++nn) {
-                     jHat_star_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2]+kk, nn) += xyz_weight*alpha_v[nn];
+                     jHat_star_array(x_ind, y_ind, z_ind, nn) += xyz_weight*alpha_v[nn];
                      // += factor*p.rdata(pExtra_real_ind::weight_i)*weights[0][ii]*weights[1][jj]*weights[2][kk]*alpha_v[nn];
                   }
                }
@@ -400,7 +487,7 @@ void compute_jHat_star(MultiFab& jHat_star, const Real beta, const MultiFab& B_f
 // Theta parameter reduces acceleration time by given factor
 void compute_j_E(MultiFab& j_E, const Real beta, const MultiFab& B_fx, const MultiFab& B_fy, const MultiFab& B_fz, const MultiFab& E_n, const myPContainer& pContainer, const Real pop_charge, const Real factor) {
    constexpr int lev = 0;
-
+   
    const GpuArray<Real,3>&
       dom_min = pContainer.Geom(lev).ProbLoArray(),
       dx = pContainer.Geom(lev).CellSizeArray();
@@ -410,54 +497,84 @@ void compute_j_E(MultiFab& j_E, const Real beta, const MultiFab& B_fx, const Mul
 
       // multiplier to whole mf, could be done later but more efficient now
       mf_factor = pop_charge*dV_inv*factor;
-   
+
+   // Print() << "B_fx: ";
+   // view_MultiFab(B_fx);
+   // Print() << "B_fy: ";
+   // view_MultiFab(B_fy);
+   // Print() << "B_fz: ";
+   // view_MultiFab(B_fz);
    // Print() << "E_n: ";
    // view_MultiFab(E_n);
    
    for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
       const myAoS& particles = pti.GetArrayOfStructs();
       
-      const Array4<Real>& j_E_array = j_E.array(pti);
-      const Array4<const Real>& B_fx_array = B_fx.const_array(pti);
-      const Array4<const Real>& B_fy_array = B_fy.const_array(pti);
-      const Array4<const Real>& B_fz_array = B_fz.const_array(pti);
-      const Array4<const Real>& E_n_array = E_n.const_array(pti);
+      const Array4<Real>&        j_E_array {  j_E.array(pti)       };
+      const Array4<const Real>& B_fx_array { B_fx.const_array(pti) };
+      const Array4<const Real>& B_fy_array { B_fy.const_array(pti) };
+      const Array4<const Real>& B_fz_array { B_fz.const_array(pti) };
+      const Array4<const Real>&  E_n_array {  E_n.const_array(pti) };
       
       for (const myPType& p : particles) {
-         const IntVect cell_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
-         };
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
          
-         const std::array<std::array<Real,2>,3> weights = {
-            CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
-            CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
-            CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
-         };
+         // const IntVect cell_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
+         // };
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1);
          
-         std::array<Real,3> B_p = face2r(B_fx_array, B_fy_array, B_fz_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], cell_indices[0], dom_min[0], 1),
+         //    CIC_weights_1D(p.pos(1), dx[1], cell_indices[1], dom_min[1], 1),
+         //    CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, cell_indices, dom_min, 1);
+         
+         RealVect B_p = face2r(B_fx_array, B_fy_array, B_fz_array, pos, cell_indices, dx, dom_min);
+         const RealVect E_p = node2r<RealVect>(E_n_array, pos, cell_indices, dx, dom_min);
+
+         // Print() << "loc: (" << p.pos(0) << "," << p.pos(1) << "," << p.pos(2) << ")" << std::endl
+         //         << "B_p: " << B_p << std::endl
+         //         << "E_p: " << E_p << std::endl;
+         
          for (Real& val : B_p) {
             // Rescale magnetic field by beta = dt*phi*q_p/m_p
             val *= beta;
          }
-         const std::array<Real,3> E_p = node2r<std::array<Real,3>>(E_n_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
-
+         
+         // Print() << "v_i: (" << p.rdata(pExtra_real_ind::vx_i) << ","
+         //         << p.rdata(pExtra_real_ind::vy_i) << ","
+         //         << p.rdata(pExtra_real_ind::vz_i) << ")" << std::endl;
+            
          // const std::array<Real,9> alpha = compute_alpha(B_p);
          const matrix<Real,3,3> alpha = compute_alpha(B_p);
          
-         const std::array<Real,3> v_E = {
+         const RealVect v_E = {
             beta*E_p[0],
             beta*E_p[1],
             beta*E_p[2]
          };
-         
-         // const std::array<Real,3> alpha_v = {
+
+         // Print() << "alpha: " << std::endl
+         //         << alpha(0,0) << "," << alpha(0,1) << "," << alpha(0,2)
+         //         << std::endl
+         //         << alpha(1,0) << "," << alpha(1,1) << "," << alpha(1,2)
+         //         << std::endl
+         //         << alpha(2,0) << "," << alpha(2,1) << "," << alpha(2,2)
+         //         << std::endl;
+            
+         // const RealVect alpha_v = {
          //    alpha[0]*vx_E + alpha[1]*vy_E + alpha[2]*vz_E,
          //    alpha[3]*vx_E + alpha[4]*vy_E + alpha[5]*vz_E,
          //    alpha[6]*vx_E + alpha[7]*vy_E + alpha[8]*vz_E
          // };
-         const std::array<Real,3> alpha_v = alpha.mmult(v_E);
+         const RealVect alpha_v = alpha.mmult(v_E);
+
+         // Print() << "v_E:     " << v_E << std::endl
+         //         << "alpha_v: " << alpha_v << std::endl;
          
          // tmp is total particle value (spread over nodes)
          // so after this the sum of mf should change by tmp
@@ -469,13 +586,19 @@ void compute_j_E(MultiFab& j_E, const Real beta, const MultiFab& B_fx, const Mul
          // so cache intermediates as x_weight etc.
          const Real tmp = mf_factor*p.rdata(pExtra_real_ind::weight_i);
          for (int ii=0; ii<2; ++ii) {
+            const int x_ind = cell_indices[0]+ii;
             const Real x_weight = tmp*weights[0][ii];
+            
             for (int jj=0; jj<2; ++jj) {
+               const int y_ind = cell_indices[1]+jj;
                const Real xy_weight = x_weight*weights[1][jj];
+               
                for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = cell_indices[2]+kk;
                   const Real xyz_weight = xy_weight*weights[2][kk];
+                  
                   for (int nn=0; nn<3; ++nn) {
-                     j_E_array(cell_indices[0]+ii, cell_indices[1]+jj, cell_indices[2]+kk, nn) += xyz_weight*alpha_v[nn];
+                     j_E_array(x_ind, y_ind, z_ind, nn) += xyz_weight*alpha_v[nn];
                      // += factor*p.rdata(pExtra_real_ind::weight_i)*weights[0][ii]*weights[1][jj]*weights[2][kk]*alpha_v[nn];
                   }
                }
@@ -485,8 +608,169 @@ void compute_j_E(MultiFab& j_E, const Real beta, const MultiFab& B_fx, const Mul
    }
 }
 
+// Accumulates number density. Note: Should be set to zero beforehand
+// Also Note: This and accumulateTemperature assume that particle and multifab boxes line up
+void accumulateDensity(MultiFab& density, const myPContainer& pContainer, const Population& pop) {
+   // AMR level, currently no amr so = 0
+   constexpr int lev = 0;
+   
+   const GpuArray<Real,3>&
+      dom_min = pContainer.Geom(lev).ProbLoArray(),
+      dx = pContainer.Geom(lev).CellSizeArray();
+
+   const Real dV_inv = 1/math::product(dx);
+   
+   for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
+      const Array4<Real>& density_array { density.array(pti) };
+      
+      const myAoS& particles = pti.GetArrayOfStructs();
+      
+      for (const myPType& p : particles) {
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+         
+         // const IntVect p_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 0),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 0),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 0)
+         // };
+         const IntVect p_indices = get_pos_indices(pos, dx, dom_min, 0);
+
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], p_indices[0], dom_min[0], 0),
+         //    CIC_weights_1D(p.pos(1), dx[1], p_indices[1], dom_min[1], 0),
+         //    CIC_weights_1D(p.pos(2), dx[2], p_indices[2], dom_min[2], 0)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, p_indices, dom_min, 0);
+
+         const Real tmp = dV_inv*p.rdata(pExtra_real_ind::weight_i);
+         for (int ii=0; ii<2; ++ii) {
+            const int x_ind = p_indices[0] + ii;
+            const Real x_weight = tmp*weights[0][ii];
+            for (int jj=0; jj<2; ++jj) {
+               const int y_ind = p_indices[1] + jj;
+               const Real xy_weight = x_weight*weights[1][jj];
+               for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = p_indices[2] + kk;
+                  const Real xyz_weight = xy_weight*weights[2][kk];
+                  
+                  density_array(x_ind, y_ind, z_ind) += xyz_weight;
+               }
+            }
+         }
+      }
+   }
+}
+
+// Accumulates current. Note: Should be set to zero beforehand
+// Also Note: This and accumulateTemperature assume that particle and multifab boxes line up
+void accumulateCurrent(MultiFab& current, const myPContainer& pContainer, const Population& pop) {
+   // AMR level, currently no amr so = 0
+   constexpr int lev = 0;
+   
+   const GpuArray<Real,3>&
+      dom_min = pContainer.Geom(lev).ProbLoArray(),
+      dx = pContainer.Geom(lev).CellSizeArray();
+
+   const Real dV_inv = 1/math::product(dx);
+   
+   for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
+      const Array4<Real>& current_array { current.array(pti) };
+      
+      const myAoS& particles = pti.GetArrayOfStructs();
+      
+      for (const myPType& p : particles) {
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+         
+         // const IntVect p_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 0),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 0),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 0)
+         // };
+         const IntVect p_indices = get_pos_indices(pos, dx, dom_min, 0);
+
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], p_indices[0], dom_min[0], 0),
+         //    CIC_weights_1D(p.pos(1), dx[1], p_indices[1], dom_min[1], 0),
+         //    CIC_weights_1D(p.pos(2), dx[2], p_indices[2], dom_min[2], 0)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, p_indices, dom_min, 0);
+
+         const Real tmp = dV_inv*p.rdata(pExtra_real_ind::weight_i);
+         for (int ii=0; ii<2; ++ii) {
+            const int x_ind = p_indices[0] + ii;
+            const Real x_weight = tmp*weights[0][ii];
+            for (int jj=0; jj<2; ++jj) {
+               const int y_ind = p_indices[1] + jj;
+               const Real xy_weight = x_weight*weights[1][jj];
+               for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = p_indices[2] + kk;
+                  const Real xyz_weight = xy_weight*weights[2][kk];
+                  
+                  current_array(x_ind, y_ind, z_ind, 0) += p.rdata(pExtra_real_ind::vx_i)*xyz_weight*pop.charge;
+                  current_array(x_ind, y_ind, z_ind, 1) += p.rdata(pExtra_real_ind::vy_i)*xyz_weight*pop.charge;
+                  current_array(x_ind, y_ind, z_ind, 2) += p.rdata(pExtra_real_ind::vz_i)*xyz_weight*pop.charge;
+               }
+            }
+         }
+      }
+   }
+}
+
+// Accumulates kinetic energy. Note: Should be set to zero beforehand
+// Also Note: This and accumulateTemperature assume that particle and multifab boxes line up
+void accumulateKE(MultiFab& KE, const myPContainer& pContainer, const Population& pop) {
+   // AMR level, currently no amr so = 0
+   constexpr int lev = 0;
+   
+   const GpuArray<Real,3>&
+      dom_min = pContainer.Geom(lev).ProbLoArray(),
+      dx = pContainer.Geom(lev).CellSizeArray();
+
+   const Real dV_inv = 1/math::product(dx);
+   
+   for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
+      const Array4<Real>& KE_array { KE.array(pti) };
+      
+      const myAoS& particles = pti.GetArrayOfStructs();
+      
+      for (const myPType& p : particles) {
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+         
+         // const IntVect p_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 0),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 0),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 0)
+         // };
+         const IntVect p_indices = get_pos_indices(pos, dx, dom_min, 0);
+
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], p_indices[0], dom_min[0], 0),
+         //    CIC_weights_1D(p.pos(1), dx[1], p_indices[1], dom_min[1], 0),
+         //    CIC_weights_1D(p.pos(2), dx[2], p_indices[2], dom_min[2], 0)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, p_indices, dom_min, 0);
+
+         const Real tmp = dV_inv*p.rdata(pExtra_real_ind::weight_i);
+         for (int ii=0; ii<2; ++ii) {
+            const int x_ind = p_indices[0] + ii;
+            const Real x_weight = tmp*weights[0][ii];
+            for (int jj=0; jj<2; ++jj) {
+               const int y_ind = p_indices[1] + jj;
+               const Real xy_weight = x_weight*weights[1][jj];
+               for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = p_indices[2] + kk;
+                  const Real xyz_weight = xy_weight*weights[2][kk];
+                  
+                  KE_array(x_ind, y_ind, z_ind) += 0.5*pop.mass*xyz_weight*(math::square(p.rdata(pExtra_real_ind::vx_i)) + math::square(p.rdata(pExtra_real_ind::vy_i)) + math::square(p.rdata(pExtra_real_ind::vz_i)));
+               }
+            }
+         }
+      }
+   }
+}
+
 // Accumulates number density, current and kinetic energy simultaneously
-// Note: Density and current should be set to zero beforehand
+// Note: Should be set to zero beforehand
 // Also Note: This and accumulateTemperature assume that particle and multifab boxes line up
 void accumulateDensityCurrentKE(MultiFab& density, MultiFab& current, MultiFab& KE, const myPContainer& pContainer, const Population& pop) {
    // AMR level, currently no amr so = 0
@@ -499,39 +783,46 @@ void accumulateDensityCurrentKE(MultiFab& density, MultiFab& current, MultiFab& 
    const Real dV_inv = 1/math::product(dx);
    
    for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
-      const Array4<Real>& density_array = density.array(pti);
-      const Array4<Real>& current_array = current.array(pti);
-      const Array4<Real>& KE_array = KE.array(pti);
+      const Array4<Real>& density_array { density.array(pti) };
+      const Array4<Real>& current_array { current.array(pti) };
+      const Array4<Real>&      KE_array {      KE.array(pti) };
       
       const myAoS& particles = pti.GetArrayOfStructs();
       
       for (const myPType& p : particles) {
-         const IntVect p_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 0),
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 0),
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 0)
-         };
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+         
+         // const IntVect p_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 0),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 0),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 0)
+         // };
+         const IntVect p_indices = get_pos_indices(pos, dx, dom_min, 0);
 
-         const std::array<std::array<Real,2>,3> weights = {
-            CIC_weights_1D(p.pos(0), dx[0], p_indices[0], dom_min[0], 0),
-            CIC_weights_1D(p.pos(1), dx[1], p_indices[1], dom_min[1], 0),
-            CIC_weights_1D(p.pos(2), dx[2], p_indices[2], dom_min[2], 0)
-         };
+         // const std::array<std::array<Real,2>,3> weights = {
+         //    CIC_weights_1D(p.pos(0), dx[0], p_indices[0], dom_min[0], 0),
+         //    CIC_weights_1D(p.pos(1), dx[1], p_indices[1], dom_min[1], 0),
+         //    CIC_weights_1D(p.pos(2), dx[2], p_indices[2], dom_min[2], 0)
+         // };
+         const std::array<std::array<Real,2>,3> weights = CIC_weights_3D(pos, dx, p_indices, dom_min, 0);
 
          const Real tmp = dV_inv*p.rdata(pExtra_real_ind::weight_i);
          for (int ii=0; ii<2; ++ii) {
+            const int x_ind = p_indices[0] + ii;
             const Real x_weight = tmp*weights[0][ii];
             for (int jj=0; jj<2; ++jj) {
+               const int y_ind = p_indices[1] + jj;
                const Real xy_weight = x_weight*weights[1][jj];
                for (int kk=0; kk<2; ++kk) {
+                  const int z_ind = p_indices[2] + kk;
                   const Real xyz_weight = xy_weight*weights[2][kk];
-                  density_array(p_indices[0]+ii, p_indices[1]+jj, p_indices[2]+kk) += xyz_weight;
+                  density_array(x_ind, y_ind, z_ind) += xyz_weight;
          
-                  current_array(p_indices[0]+ii, p_indices[1]+jj, p_indices[2]+kk, 0) += p.rdata(pExtra_real_ind::vx_i)*xyz_weight*pop.charge;
-                  current_array(p_indices[0]+ii, p_indices[1]+jj, p_indices[2]+kk, 1) += p.rdata(pExtra_real_ind::vy_i)*xyz_weight*pop.charge;
-                  current_array(p_indices[0]+ii, p_indices[1]+jj, p_indices[2]+kk, 2) += p.rdata(pExtra_real_ind::vz_i)*xyz_weight*pop.charge;
+                  current_array(x_ind, y_ind, z_ind, 0) += p.rdata(pExtra_real_ind::vx_i)*xyz_weight*pop.charge;
+                  current_array(x_ind, y_ind, z_ind, 1) += p.rdata(pExtra_real_ind::vy_i)*xyz_weight*pop.charge;
+                  current_array(x_ind, y_ind, z_ind, 2) += p.rdata(pExtra_real_ind::vz_i)*xyz_weight*pop.charge;
                   
-                  KE_array(p_indices[0]+ii, p_indices[1]+jj, p_indices[2]+kk) += 0.5*pop.mass*xyz_weight*(math::square(p.rdata(pExtra_real_ind::vx_i)) + math::square(p.rdata(pExtra_real_ind::vy_i)) + math::square(p.rdata(pExtra_real_ind::vz_i)));
+                  KE_array(x_ind, y_ind, z_ind) += 0.5*pop.mass*xyz_weight*(math::square(p.rdata(pExtra_real_ind::vx_i)) + math::square(p.rdata(pExtra_real_ind::vy_i)) + math::square(p.rdata(pExtra_real_ind::vz_i)));
                }
             }
          }
@@ -548,34 +839,38 @@ void accumulateTemperature(MultiFab& temperature, const MultiFab& velocity, cons
       dx = pContainer.Geom(lev).CellSizeArray();
    
    for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
-      const Array4<Real>& temperature_array = temperature.array(pti);
-      const Array4<const Real>& velocity_array = velocity.const_array(pti);
+      const Array4<Real>&    temper_array { temperature.array(pti) };
+      const Array4<const Real>& vel_array {    velocity.const_array(pti) };
       
       const myAoS& particles = pti.GetArrayOfStructs();
       
       for (const myPType& p : particles) {
-         const IntVect p_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
-         };
-          
-         Real v2 = math::square(p.rdata(pExtra_real_ind::vx_i) - velocity_array(p_indices[0],p_indices[1],p_indices[2],0));
-         v2 += math::square(p.rdata(pExtra_real_ind::vy_i) - velocity_array(p_indices[0],p_indices[1],p_indices[2],1));
-         v2 += math::square(p.rdata(pExtra_real_ind::vz_i) - velocity_array(p_indices[0],p_indices[1],p_indices[2],2));
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
          
-         temperature_array(p_indices[0],p_indices[1],p_indices[2]) += v2*p.rdata(pExtra_real_ind::weight_i);
+         // const IntVect p_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1),
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1),
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1)
+         // };
+         const IntVect p_indices = get_pos_indices(pos, dx, dom_min, 1);
+          
+         Real v2
+            = math::square(p.rdata(pExtra_real_ind::vx_i) - vel_array(p_indices[0],p_indices[1],p_indices[2],0))
+            + math::square(p.rdata(pExtra_real_ind::vy_i) - vel_array(p_indices[0],p_indices[1],p_indices[2],1))
+            + math::square(p.rdata(pExtra_real_ind::vz_i) - vel_array(p_indices[0],p_indices[1],p_indices[2],2));
+         
+         temper_array(p_indices[0],p_indices[1],p_indices[2]) += v2*p.rdata(pExtra_real_ind::weight_i);
       }
 
-      const Array4<const Real>& density_array = density.const_array(pti);
+      const Array4<const Real>& density_array { density.const_array(pti) };
       
       const Box& bx_c = pti.tilebox(AMReXConst::btype_c);
       
       // Temperature_array now holds total square velocity,
       // so divide by particle count = number density*cell volume to get mean square
-      // Could do this within particle loop above, this way cuts down on * and / operations
+      // Could do this within particle loop above, but this way cuts down on * and / operations
       ParallelFor(bx_c, [&](int ii, int jj, int kk) {
-         temperature_array(ii,jj,kk) *= pop.mass/(3*PhysConst::k*density_array(ii,jj,kk)*math::product(dx));
+         temper_array(ii,jj,kk) *= pop.mass/(3*PhysConst::k*density_array(ii,jj,kk)*math::product(dx));
       });
    }
 }
@@ -609,19 +904,23 @@ void fillMassMatrices(LayoutData<matrix<Real>>& mat_mass, const int nghost, cons
       const myAoS& particles = pti.GetArrayOfStructs();
       
       matrix<Real>& matA = mat_mass[pti];
-      const Array4<const Real>& B_fx_array = B_fx.const_array(pti);
-      const Array4<const Real>& B_fy_array = B_fy.const_array(pti);
-      const Array4<const Real>& B_fz_array = B_fz.const_array(pti);
+      const Array4<const Real>& B_fx_array { B_fx.const_array(pti) };
+      const Array4<const Real>& B_fy_array { B_fy.const_array(pti) };
+      const Array4<const Real>& B_fz_array { B_fz.const_array(pti) };
 
       const IntVect base_index { bx_n.smallEnd() };
       
       for (const myPType& p : particles) {
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+         
          // particle cell index
-         const IntVect cell_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1) - base_index[0],
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1) - base_index[1],
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1) - base_index[2]
-         };
+         // const IntVect cell_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1) - base_index[0],
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1) - base_index[1],
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1) - base_index[2]
+         // };
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1) - base_index;
+         
          // surrounding node indices
          const std::array<IntVect,8> nodes = { 
             cell_indices,
@@ -645,14 +944,15 @@ void fillMassMatrices(LayoutData<matrix<Real>>& mat_mass, const int nghost, cons
             CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
          };
 
-         std::array<Real,3> B_p = face2r(B_fx_array, B_fy_array, B_fz_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
+         RealVect B_p = face2r(B_fx_array, B_fy_array, B_fz_array, pos, cell_indices, dx, dom_min);
+         
          for (Real& val : B_p) {
             // Rescale magnetic field by beta = dt*phi*q_p/m_p
             val *= beta;
          }
 
-         // std::array<Real,9> alpha = compute_alpha(B_p);
-         matrix<Real,3,3> alpha = compute_alpha(B_p);
+         // const std::array<Real,9> alpha = compute_alpha(B_p);
+         const matrix<Real,3,3> alpha = compute_alpha(B_p);
          
          // tmp is total particle value (spread over nodes)
          // so after this the sum of matrix entries should change by tmp
@@ -723,19 +1023,23 @@ void fillMassMatrices(LayoutData<sp_matrix<Real>>& mat_mass, const int nghost, c
       const myAoS& particles = pti.GetArrayOfStructs();
       
       sp_matrix<Real>& matA = mat_mass[pti];
-      const Array4<const Real>& B_fx_array = B_fx.const_array(pti);
-      const Array4<const Real>& B_fy_array = B_fy.const_array(pti);
-      const Array4<const Real>& B_fz_array = B_fz.const_array(pti);
+      const Array4<const Real>& B_fx_array { B_fx.const_array(pti) };
+      const Array4<const Real>& B_fy_array { B_fy.const_array(pti) };
+      const Array4<const Real>& B_fz_array { B_fz.const_array(pti) };
 
       const IntVect base_index { bx_n.smallEnd() };
       
       for (const myPType& p : particles) {
+         const RealVect pos = {p.pos(0), p.pos(1), p.pos(2)};
+         
          // particle cell index
-         const IntVect cell_indices = {
-            get_pos_index(p.pos(0), dx[0], dom_min[0], 1) - base_index[0],
-            get_pos_index(p.pos(1), dx[1], dom_min[1], 1) - base_index[1],
-            get_pos_index(p.pos(2), dx[2], dom_min[2], 1) - base_index[2]
-         };
+         // const IntVect cell_indices = {
+         //    get_pos_index(p.pos(0), dx[0], dom_min[0], 1) - base_index[0],
+         //    get_pos_index(p.pos(1), dx[1], dom_min[1], 1) - base_index[1],
+         //    get_pos_index(p.pos(2), dx[2], dom_min[2], 1) - base_index[2]
+         // };
+         const IntVect cell_indices = get_pos_indices(pos, dx, dom_min, 1) - base_index;
+         
          // surrounding node indices
          const std::array<IntVect,8> nodes = { 
             cell_indices,
@@ -759,14 +1063,15 @@ void fillMassMatrices(LayoutData<sp_matrix<Real>>& mat_mass, const int nghost, c
             CIC_weights_1D(p.pos(2), dx[2], cell_indices[2], dom_min[2], 1)
          };
 
-         std::array<Real,3> B_p = face2r(B_fx_array, B_fy_array, B_fz_array, p.pos(0), p.pos(1), p.pos(2), cell_indices, dx, dom_min);
+         RealVect B_p = face2r(B_fx_array, B_fy_array, B_fz_array, pos, cell_indices, dx, dom_min);
+         
          for (Real& val : B_p) {
             // Rescale magnetic field by beta = dt*phi*q_p/m_p
             val *= beta;
          }
 
-         // std::array<Real,9> alpha = compute_alpha(B_p);
-         matrix<Real,3,3> alpha = compute_alpha(B_p);
+         // const std::array<Real,9> alpha = compute_alpha(B_p);
+         const matrix<Real,3,3> alpha = compute_alpha(B_p);
          
          std::cout << "Fill_sp_matrix not yet implemented" << std::endl << std::endl;
 

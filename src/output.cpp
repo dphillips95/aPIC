@@ -26,6 +26,7 @@ Author(s): David Phillips
 #include <gmres.h>
 #include <particles.h>
 #include <output.h>
+#include <diagnostics.h>
 
 #include <AMReX_REAL.H>
 #include <AMReX_MultiFab.H>

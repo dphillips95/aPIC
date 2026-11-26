@@ -27,6 +27,7 @@ Author(s): David Phillips
 #include <operators.h>
 #include <particles.h>
 #include <gmres.h>
+#include <diagnostics.h>
 
 #include <AMReX_REAL.H>
 #include <AMReX_Geometry.H>
@@ -45,9 +46,10 @@ int main(int argc, char* argv[]) {
    BL_PROFILE_VAR("main()",pmain);
    
    {
+
+      MFIter::allowMultipleMFIters(true);
       
-      constexpr int nghost = 1;
-      constexpr IntVect vectghost(nghost,nghost,nghost);
+      constexpr IntVect vectghost(AMReXConst::nghost,AMReXConst::nghost,AMReXConst::nghost);
       
       const int nprocs = amrex::ParallelDescriptor::NProcs();
       const int myRank = amrex::ParallelDescriptor::MyProc();
@@ -60,23 +62,27 @@ int main(int argc, char* argv[]) {
 
       Array<int,3> periodicity = {false,false,false};
       
-      int max_grid_size = 10;
-
-      int seed = 0, dimensions = 3;
-      int steps, save_steps = 0;
-      Real dt, theta = 0.5, phi = theta, rtol = 1e-15, atol = -1, Vdt_dx_cap = 0.75;
-      Real inp_dx = -1, inp_dy = -1, inp_dz = -1;
-      std::vector<std::string> pop_name_list, Btype, Etype;
-      Real Bx = 0, By = 0, Bz = 0, Ex = 0, Ey = 0, Ez = 0,
+      int
+         max_grid_size = 10,
+         seed = 0, dimensions = 3,
+         steps, save_steps = 0,
+         verbosity = 0,
+         max_gmres = 2000;
+      Real
+         dt, theta = 0.5, phi = 0.5,
+         rtol = 1e-15, atol = -1,
+         rtol_precond = 1e-10, atol_precond = -1,
+         Vdt_dx_cap = 0.75,
+         inp_dx = -1, inp_dy = -1, inp_dz = -1,
+         Bx = 0, By = 0, Bz = 0,
+         Ex = 0, Ey = 0, Ez = 0,
          rand_Bx_min = 0, rand_Bx_max = 0,
          rand_By_min = 0, rand_By_max = 0,
          rand_Bz_min = 0, rand_Bz_max = 0,
          rand_Ex_min = 0, rand_Ex_max = 0,
          rand_Ey_min = 0, rand_Ey_max = 0,
          rand_Ez_min = 0, rand_Ez_max = 0;
-      Real mass_ratio = PhysConst::m_p/PhysConst::m_e;
-      int verbosity = 0;
-      int max_gmres = 2000;
+      std::vector<std::string> pop_name_list, Btype, Etype;
 
       bool any_fixed = false;
       
@@ -98,9 +104,11 @@ int main(int argc, char* argv[]) {
          inp_s.query("phi", phi);
          inp_s.query("rtol", rtol);
          inp_s.query("atol", atol);
+         inp_s.query("rtol_precond", atol_precond);
+         inp_s.query("atol_precond", atol_precond);
          inp_s.query("Vdt_dx_cap", Vdt_dx_cap);
          inp_s.query("save_steps", save_steps);
-         inp_s.query("mass_ratio", mass_ratio);
+         inp_s.query("mass_ratio", PhysConst::mass_ratio);
          inp_s.query("verbosity", verbosity);
          inp_s.query("max_gmres", max_gmres);
          
@@ -188,9 +196,8 @@ int main(int argc, char* argv[]) {
             // This parameter only affects the mass.
             // If particle is identified as "electron" then mass is given
             // in terms of electron masses not proton masses
-            bool electron = false;
             
-            inp_pop.query("electron", electron);
+            inp_pop.query("electron", tmp.electron);
             
             inp_pop.query("mass", tmp.mass);
             inp_pop.query("charge", tmp.charge);
@@ -205,9 +212,9 @@ int main(int argc, char* argv[]) {
             tmp.mass *= PhysConst::m_p;
             tmp.charge *= PhysConst::q_e;
             
-            if (electron) {
+            if (tmp.electron) {
                // Mass is in electron masses and must be rescaled
-               tmp.mass /= mass_ratio;
+               tmp.mass /= PhysConst::mass_ratio;
             }
             
             tmp.vth = std::sqrt(PhysConst::k*tmp.temperature/tmp.mass);
@@ -252,7 +259,9 @@ int main(int argc, char* argv[]) {
       DistributionMapping dm(ba_c);
 
       // Vector containing B_f and E_n states
-      BE EM_state(ba_n, dm, nghost, geom.periodicity());
+      BE
+         EM_state(ba_n, dm, AMReXConst::nghost, geom.periodicity()),
+         EM_state_mid(ba_n, dm, AMReXConst::nghost, geom.periodicity());
       
       MultiFab* E_n = &EM_state.getE_n();
       
@@ -267,9 +276,9 @@ int main(int argc, char* argv[]) {
       pContainer_list.reserve(pop_count);
       
       // std::array<MultiFab,3> B_f = {
-      //    MultiFab(ba_fx, dm, 1, nghost),
-      //    MultiFab(ba_fy, dm, 1, nghost),
-      //    MultiFab(ba_fz, dm, 1, nghost)
+      //    MultiFab(ba_fx, dm, 1, AMReXConst::nghost),
+      //    MultiFab(ba_fy, dm, 1, AMReXConst::nghost),
+      //    MultiFab(ba_fz, dm, 1, AMReXConst::nghost)
       // };
       
       MultiFab
@@ -278,8 +287,7 @@ int main(int argc, char* argv[]) {
          curl_E_fy(ba_fy, dm, 3, 0),
          curl_E_fz(ba_fz, dm, 3, 0),
          jHat(ba_n, dm, 3, 0),
-         temp_j(ba_n, dm, 3, 0),
-         E_n_mid(ba_n, dm, 3, 0);
+         temp_j(ba_n, dm, 3, 0);
       
       curl_B_n.setVal(0.0);
       curl_E_fx.setVal(0.0);
@@ -288,12 +296,12 @@ int main(int argc, char* argv[]) {
       jHat.setVal(0.0);
 
       MultiFab j_n(ba_n, dm, 3, 0);
-      if (any_fixed) { j_n.setVal(0.0); }
+      j_n.setVal(0.0);
       
       std::array<MultiFab,3> Jp_f = {
-         MultiFab(ba_fx, dm, 1, nghost),
-         MultiFab(ba_fy, dm, 1, nghost),
-         MultiFab(ba_fz, dm, 1, nghost)
+         MultiFab(ba_fx, dm, 1, AMReXConst::nghost),
+         MultiFab(ba_fy, dm, 1, AMReXConst::nghost),
+         MultiFab(ba_fz, dm, 1, AMReXConst::nghost)
       };
 
       // Distributed matrices for curl operators
@@ -320,6 +328,20 @@ int main(int argc, char* argv[]) {
          Jp_f[nn].setVal(0.0);
          B_f[nn]->setVal(0.0);
       }
+
+      amrex::Print() << std::endl
+                     << "Total Number of Boxes: " << ba_c.size() << std::endl;
+
+      for (size_t rank = 0; rank < nprocs;++rank) {
+         amrex::ParallelDescriptor::Barrier();
+         if (rank == myRank) {
+            amrex::Print(rank) << "Boxes on process " << myRank << ": " << B_f[0]->local_size() << std::endl;
+         }
+      }
+      
+      amrex::ParallelDescriptor::Barrier();
+      
+      amrex::Print() << std::endl;
       
       /*
       if (myRank == dm[0]) {
@@ -378,9 +400,9 @@ int main(int argc, char* argv[]) {
             
             for (std::string tmp : Etype) {
                if (tmp == "uniform") {
-                  En_array(ii,jj,kk,0) += Ex;
-                  En_array(ii,jj,kk,1) += Ey;
-                  En_array(ii,jj,kk,2) += Ez;
+                  En_array(ii,jj,kk,0) += (ii-0.5)*Ex;
+                  En_array(ii,jj,kk,1) += (ii-0.5)*Ey;
+                  En_array(ii,jj,kk,2) += (ii-0.5)*Ez;
                } else if (tmp == "rand") {
                   En_array(ii,jj,kk,0) += Random()*(rand_Ex_max - rand_Ex_min) + rand_Ex_min;
                   En_array(ii,jj,kk,1) += Random()*(rand_Ey_max - rand_Ey_min) + rand_Ey_min;
@@ -414,7 +436,7 @@ int main(int argc, char* argv[]) {
             
             for (std::string tmp : Btype) {
                if (tmp == "uniform") {
-                  Bf_array_y(ii,jj,kk) += By;
+                  Bf_array_y(ii,jj,kk) += (ii-0.5)*By;
                } else if (tmp == "rand") {
                   Bf_array_y(ii,jj,kk) += Random()*(rand_By_max - rand_By_min) + rand_By_min;
                }
@@ -430,14 +452,14 @@ int main(int argc, char* argv[]) {
             
             for (std::string tmp : Btype) {
                if (tmp == "uniform") {
-                  Bf_array_z(ii,jj,kk) += Bz;
+                  Bf_array_z(ii,jj,kk) += (ii-0.5)*Bz;
                } else if (tmp == "rand") {
                   Bf_array_z(ii,jj,kk) += Random()*(rand_Bz_max - rand_Bz_min) + rand_Bz_min;
                }
             }  
          });
       }
-
+      
       std::vector<Real> max_spds;
       
       // Particles initial condition; fill with uniform distribution
@@ -452,19 +474,19 @@ int main(int argc, char* argv[]) {
       }
       
       // Boundary conditions
-      E_n->FillBoundary(geom.periodicity());
-      for (int nn=0; nn<3; ++nn) {
-         B_f[nn]->FillBoundary(geom.periodicity());
-      }
+      // E_n->FillBoundary(geom.periodicity());
+      // for (int nn=0; nn<3; ++nn) {
+      //    B_f[nn]->FillBoundary(geom.periodicity());
+      // }
 
       // Make sure nodes in periodic data are also synced (fillboundary does not update "valid" nodes on edge, which will match those on other side of domain with periodic BCs)
       // There (should) not be any reason why this will be violated at future time
       // Data is identical as it is shared across boundaries
       // Only(?) question is if calculations are done in same order
-      E_n->EnforcePeriodicity(geom.periodicity());
-      for (int nn=0; nn<3; ++nn) {
-         B_f[nn]->EnforcePeriodicity(geom.periodicity());
-      }
+      // E_n->EnforcePeriodicity(geom.periodicity());
+      // for (int nn=0; nn<3; ++nn) {
+      //    B_f[nn]->EnforcePeriodicity(geom.periodicity());
+      // }
 
       // std::unique_ptr<iMultiFab>
       //    omask_fx_ghost(*B_f[0], geom.periodicity(), vectghost),
@@ -474,28 +496,22 @@ int main(int argc, char* argv[]) {
 
       // Forces valid data points shared between boxes to be equal
       // May be unnecessary - EnforcePeriodicity() probably already does this?
-      E_n->OverrideSync(geom.periodicity());
+      sync_mf(*E_n,geom.periodicity());
       for (int nn=0; nn<3; ++nn) {
-         B_f[nn]->OverrideSync(geom.periodicity());
-      }
-      
-      // Ensure boundary conditions were not violated in last step
-      E_n->FillBoundary(geom.periodicity());
-      for (int nn=0; nn<3; ++nn) {
-         B_f[nn]->FillBoundary(geom.periodicity());
+         sync_mf(*B_f[nn],geom.periodicity());
       }
       
       // Generate curl operators
 #if USE_CURLB_MATRIX
-      get_curl_f2n_operator_ba(matA_B2E, nghost, dx, E_n->boxArray(), dm);
+      get_curl_f2n_operator_ba(matA_B2E, AMReXConst::nghost, dx, E_n->boxArray(), dm);
 #endif
 #if USE_CURLE_MATRIX
-      get_curl_n2f_operator_ba(matA_E2B, nghost, dx, E_n->boxArray(), dm);
+      get_curl_n2f_operator_ba(matA_E2B, AMReXConst::nghost, dx, E_n->boxArray(), dm);
 #endif
 
 #if USE_CURRENT_MATRIX
       // Generate empty mass matrices
-      constructEmptyMassMatrices_ba(matA_E2E, nghost, E_n->boxArray(), dm);
+      constructEmptyMassMatrices_ba(matA_E2E, AMReXConst::nghost, E_n->boxArray(), dm);
 #endif
       
       // const IntVect& sym_dir = AMReXConst::btype_ex;
@@ -507,9 +523,13 @@ int main(int argc, char* argv[]) {
       
       Real time = 0.0;
 
+      run_Diagnostics(*B_f[0], *B_f[1], *B_f[2], pContainer_list, pop_list, dx, dt);
+      
       // Decenter particles (probably not strictly necessary)
-      particleMover_all(pContainer_list, pop_list, -dt/2);
-
+      particleMover_all(pContainer_list, pop_list, -dt*(1-phi));
+      
+      // EM_state.view_BE(-1);
+      
       if (any_fixed) {
          // If any populations are fixed, calculate their current now
          compute_j_all(j_n, temp_j, pContainer_list, pop_list, true);
@@ -517,9 +537,9 @@ int main(int argc, char* argv[]) {
       
       for (int step=0; step<steps; ++step) {
          amrex::Print()  << std::endl << "Step: " << step << std::endl;
-
-         // Copy previous E_n into mid-state (used for particle accel.)
-         MultiFab::Copy(E_n_mid, EM_state.getE_n_const(), 0, 0, 3, 0);
+         
+         // Copy current state into mid-state (used for particle accel.)
+         BE::Copy(EM_state_mid, EM_state, 0);
 
          // Output data
          if (step % save_steps == 0) {
@@ -529,7 +549,12 @@ int main(int argc, char* argv[]) {
          // Advance particle positions
          particleMover_all(pContainer_list, pop_list, dt);
 
+         // view_Particles(pContainer_list, pop_list);
+         
          compute_j_all(j_n, temp_j, pContainer_list, pop_list);
+
+         // Print() << "j: " << std::endl;
+         // view_MultiFab(j_n, -1);
          
          // Calculate rotated current jHat
          if (any_fixed) {
@@ -574,13 +599,14 @@ int main(int argc, char* argv[]) {
 
          // amrex::Print() << "jHat_star: " << std::endl;
          // view_MultiFab(jHat, -1);
+         // amrex::Print() << std::endl;
          
 #if USE_CURRENT_MATRIX
          // Compute mass matrices
          for (MFIter mfi(matA_E2E); mfi.isValid(); ++mfi) {
             matA_E2E[mfi].setVal(0.0);
          }
-         fillMassMatrices_all(matA_E2E, nghost, dt, phi, *B_f[0], *B_f[1], *B_f[2], pContainer_list, pop_list);
+         fillMassMatrices_all(matA_E2E, AMReXConst::nghost, dt, phi, *B_f[0], *B_f[1], *B_f[2], pContainer_list, pop_list);
 
          // Apply mass matrices to initial state to get jHat_star
          apply_matrix(jHat, *E_n, matA_E2E);
@@ -598,30 +624,39 @@ int main(int argc, char* argv[]) {
 #endif
 #if USE_CURRENT_MATRIX
                     matA_E2E,
+#else
+                    EM_state_mid.getB_fx_const(),
+                    EM_state_mid.getB_fy_const(),
+                    EM_state_mid.getB_fz_const(),
 #endif
-                    dx, dt, theta, phi, rtol, atol, verbosity, max_gmres);
+                    dx, dt, theta, phi, rtol, atol,
+#if USE_CURRENT_FREE_PRECOND
+                    rtol_precond,
+                    atol_precond,
+#endif
+                    verbosity, max_gmres);
          
-         // amrex::Print() << "E_n: " << sym_test(*E_n,sym_dir) << std::endl
-         //         << "B_fx: " << sym_test(*B_f[0],sym_dir) << std::endl
-         //         << "B_fy: " << sym_test(*B_f[1],sym_dir) << std::endl
-         //         << "B_fz: " << sym_test(*B_f[2],sym_dir) << std::endl;
+         // amrex::Print() << "E_n:  " << sym_test(*E_n,sym_dir) << std::endl
+         //                << "B_fx: " << sym_test(*B_f[0],sym_dir) << std::endl
+         //                << "B_fy: " << sym_test(*B_f[1],sym_dir) << std::endl
+         //                << "B_fz: " << sym_test(*B_f[2],sym_dir) << std::endl;
 
          // Complete boundary conditions
-         E_n->OverrideSync(geom.periodicity());
+         sync_mf(*E_n,geom.periodicity());
          for (int nn=0; nn<3; ++nn) {
-            B_f[nn]->OverrideSync(geom.periodicity());
-         }
-         
-         E_n->FillBoundary(geom.periodicity());
-         for (int nn=0; nn<3; ++nn) {
-            B_f[nn]->FillBoundary(geom.periodicity());
+            sync_mf(*B_f[nn],geom.periodicity());
          }
          
          // Combine previous E with new E to create mid-step E for particle accelerator
-         E_n_mid.mult(1 - theta);
-         MultiFab::Saxpy(E_n_mid, theta, EM_state.getE_n_const(), 0, 0, 3, 0);
+         EM_state_mid.mult_En(1 - theta);
+         BE::Saxpy_En(EM_state_mid, EM_state.getE_n_const(), 0, theta);
+         sync_mf(EM_state_mid.getE_n(), geom.periodicity());
          
-         particleAccelerator_all(pContainer_list, pop_list, *B_f[0], *B_f[1], *B_f[2], E_n_mid, dt, phi);
+         particleAccelerator_all(pContainer_list, pop_list,
+                                 EM_state_mid.getB_fx_const(),
+                                 EM_state_mid.getB_fy_const(),
+                                 EM_state_mid.getB_fz_const(),
+                                 EM_state_mid.getE_n_const(), dt, phi);
          
          time += dt;
 

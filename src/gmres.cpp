@@ -1,5 +1,5 @@
 /*
-GMRES, containing GMRES solver step for aPIC.
+GMRES associated methods for aPIC.
 
 Copyright 2026 Finnish Meteorological Institute.
 
@@ -22,6 +22,7 @@ License along with this program. If not, see
 Author(s): David Phillips
 */
 
+#include <diagnostics.h>
 #include <gmres.h>
 #include <constants.h>
 #include <operators.h>
@@ -32,11 +33,211 @@ Author(s): David Phillips
 #include <AMReX_REAL.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_GMRES.H>
+#include <AMReX_Reduce.H>
+
 #include <AMReX_Print.H>
 
 #include <vector>
 
 using namespace amrex;
+
+void BE::view(int ind) {
+   if (ind >= 0) {
+      Print() << "B_fx: ";
+      view_MultiFab(this->getB_fx_const(), ind);
+      Print() << std::endl;
+      
+      Print() << "B_fy: ";
+      view_MultiFab(this->getB_fy_const(), ind);
+      Print() << std::endl;
+      
+      Print() << "B_fz: ";
+      view_MultiFab(this->getB_fz_const(), ind);
+      Print() << std::endl;
+      
+      Print() << "E_n: ";
+      view_MultiFab(this->getE_n_const(), ind);
+      Print() << std::endl;
+   } else {
+      Print() << "B_fx:" << std::endl;
+      view_MultiFab(this->getB_fx_const(), ind);
+      Print() << "B_fy:" << std::endl;
+      view_MultiFab(this->getB_fy_const(), ind);
+      Print() << "B_fz:" << std::endl;
+      view_MultiFab(this->getB_fz_const(), ind);
+      Print() << "E_n:" << std::endl;
+      view_MultiFab(this->getE_n_const(), ind);
+      Print() << std::endl;
+   }
+}
+
+// Fill column of matrix with BE vector (used only in get_operator_matrix)
+static void fillColumn(matrix<Real>& mat, const BE& vect, const int col_ind) {
+   const BoxArray& ba = vect.getBoxArray();
+   const DistributionMapping& dm = vect.getDistributionMap();
+
+   const iMultiFab& omaskB_fx { vect.getOmaskB_fx_const() };
+   const iMultiFab& omaskB_fy { vect.getOmaskB_fy_const() };
+   const iMultiFab& omaskB_fz { vect.getOmaskB_fz_const() };
+   const iMultiFab& omaskE_n  { vect.getOmaskE_n_const()  };
+
+   const MultiFab& B_fx { vect.getB_fx_const() };
+   const MultiFab& B_fy { vect.getB_fy_const() };
+   const MultiFab& B_fz { vect.getB_fz_const() };
+   const MultiFab& E_n  { vect.getE_n_const()  };
+   
+   int row_ind = 0;
+   
+   for (MFIter mfi_row(ba,dm); mfi_row.isValid(); ++mfi_row) {
+      const Box&
+         bx_fx = mfi_row.tilebox(AMReXConst::btype_fx),
+         bx_fy = mfi_row.tilebox(AMReXConst::btype_fy),
+         bx_fz = mfi_row.tilebox(AMReXConst::btype_fz),
+         bx_n = mfi_row.tilebox(AMReXConst::btype_n);
+      const Array4<const int>&
+         B_fx_mask_array = omaskB_fx.const_array(mfi_row),
+         B_fy_mask_array = omaskB_fy.const_array(mfi_row),
+         B_fz_mask_array = omaskB_fz.const_array(mfi_row),
+         E_n_mask_array  = omaskE_n.const_array(mfi_row);
+
+      const Array4<const Real>&
+         B_fx_array = B_fx.const_array(mfi_row),
+         B_fy_array = B_fy.const_array(mfi_row),
+         B_fz_array = B_fz.const_array(mfi_row),
+         E_n_array = E_n.const_array(mfi_row);
+      
+      ParallelFor(bx_fx, [&](int ii_row, int jj_row, int kk_row) {
+         if (B_fx_mask_array(ii_row,jj_row,kk_row) == 0) { return; }
+
+         mat(row_ind,col_ind) = B_fx_array(ii_row,jj_row,kk_row);
+         
+         ++row_ind;
+      });
+
+      ParallelFor(bx_fy, [&](int ii_row, int jj_row, int kk_row) {
+         if (B_fy_mask_array(ii_row,jj_row,kk_row) == 0) { return; }
+
+         mat(row_ind,col_ind) = B_fy_array(ii_row,jj_row,kk_row);
+         
+         ++row_ind;
+      });
+
+      ParallelFor(bx_fz, [&](int ii_row, int jj_row, int kk_row) {
+         if (B_fz_mask_array(ii_row,jj_row,kk_row) == 0) { return; }
+
+         mat(row_ind,col_ind) = B_fz_array(ii_row,jj_row,kk_row);
+         
+         ++row_ind;
+      });
+
+      ParallelFor(bx_n, 3, [&](int ii_row, int jj_row, int kk_row, int nn_row) {
+         if (E_n_mask_array(ii_row,jj_row,kk_row) == 0) { return; }
+         
+         mat(row_ind,col_ind) = E_n_array(ii_row,jj_row,kk_row,nn_row);
+         
+         ++row_ind;
+      });
+   }
+}
+
+// Compute the matrix representation of a linear operator
+// Combines all boxes into single large square matrix
+// Note that this does not construct the same matrices as used by the matrix operators
+// since those act after the application of boundary conditions
+matrix<Real> get_operator_matrix(linop_base& linear_operator) {
+   const BoxArray& ba = linear_operator.getBoxArray();
+   const DistributionMapping& dm = linear_operator.getDistributionMapping();
+   
+   BE template_vect = linear_operator.makeVecRHS();
+   
+   // Need to be separate lines for some reason...?
+   const iMultiFab& omaskB_fx { template_vect.getOmaskB_fx_const() };
+   const iMultiFab& omaskB_fy { template_vect.getOmaskB_fy_const() };
+   const iMultiFab& omaskB_fz { template_vect.getOmaskB_fz_const() };
+   const iMultiFab& omaskE_n  { template_vect.getOmaskE_n_const()  };
+   
+   int
+      B_fx_size = omaskB_fx.sum(0),
+      B_fy_size = omaskB_fy.sum(0),
+      B_fz_size = omaskB_fz.sum(0),
+      E_n_size = 3*omaskE_n.sum(0),
+      
+      total_size = B_fx_size + B_fy_size + B_fz_size + E_n_size;
+   
+   matrix<Real> ret(total_size,total_size);
+   
+   int col_ind = 0;
+   
+   for (MFIter mfi_col(ba,dm); mfi_col.isValid(); ++mfi_col) {
+      const Box&
+         bx_fx = mfi_col.tilebox(AMReXConst::btype_fx),
+         bx_fy = mfi_col.tilebox(AMReXConst::btype_fy),
+         bx_fz = mfi_col.tilebox(AMReXConst::btype_fz),
+         bx_n = mfi_col.tilebox(AMReXConst::btype_n);
+      const Array4<const int>&
+         B_fx_mask_array = omaskB_fx.const_array(mfi_col),
+         B_fy_mask_array = omaskB_fy.const_array(mfi_col),
+         B_fz_mask_array = omaskB_fz.const_array(mfi_col),
+         E_n_mask_array  = omaskE_n.const_array(mfi_col);
+
+      ParallelFor(bx_fx, [&](int ii_col, int jj_col, int kk_col) {
+         if (B_fx_mask_array(ii_col,jj_col,kk_col) == 0) { return; }
+
+         BE x_i = template_vect.basis_vectorB_fx(mfi_col, ii_col, jj_col, kk_col);
+
+         BE Ax_i = linear_operator.makeVecRHS();
+         linear_operator.apply(Ax_i, x_i);
+
+         fillColumn(ret, Ax_i, col_ind);
+
+         ++col_ind;
+      });
+
+      ParallelFor(bx_fy, [&](int ii_col, int jj_col, int kk_col) {
+         if (B_fy_mask_array(ii_col,jj_col,kk_col) == 0) { return; }
+
+         BE x_i = template_vect.basis_vectorB_fy(mfi_col, ii_col, jj_col, kk_col);
+
+         BE Ax_i = linear_operator.makeVecRHS();
+         linear_operator.apply(Ax_i, x_i);
+
+         fillColumn(ret, Ax_i, col_ind);
+
+         ++col_ind;
+      });
+
+      ParallelFor(bx_fz, [&](int ii_col, int jj_col, int kk_col) {
+         if (B_fz_mask_array(ii_col,jj_col,kk_col) == 0) { return; }
+
+         BE x_i = template_vect.basis_vectorB_fz(mfi_col, ii_col, jj_col, kk_col);
+
+         BE Ax_i = linear_operator.makeVecRHS();
+         linear_operator.apply(Ax_i, x_i);
+
+         fillColumn(ret, Ax_i, col_ind);
+
+         ++col_ind;
+      });
+
+      ParallelFor(bx_n, 3, [&](int ii_col, int jj_col, int kk_col, int nn_col) {
+         if (E_n_mask_array(ii_col,jj_col,kk_col) == 0) { return; }
+
+         BE x_i = template_vect.basis_vectorE_n(mfi_col, ii_col, jj_col, kk_col, nn_col);
+
+         BE Ax_i = linear_operator.makeVecRHS();
+         linear_operator.apply(Ax_i, x_i);
+         
+         fillColumn(ret, Ax_i, col_ind);
+         
+         Print() << "Ax_" << ii_col << "," << nn_col << ": " << std::endl;
+         Ax_i.view(-1);
+         
+         ++col_ind;
+      });
+   }
+   
+   return ret;
+}
 
 // Compute the curl operator for a given box from faces to nodes
 // This function only needs to be computed once per box so speed is not that important

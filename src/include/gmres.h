@@ -25,6 +25,7 @@ Author(s): David Phillips
 #ifndef GMRES_H_
 #define GMRES_H_
 
+#include <diagnostics.h>
 #include <particles.h>
 #include <constants.h>
 #include <math_functions.h>
@@ -66,7 +67,7 @@ public:
       this->setVal(0.0);
 
       m_ba = convert(ba,AMReXConst::btype_c);
-
+      
       m_omask_Bfx = amrex::OwnerMask(m_B_fx, m_period, this->vectghost());
       m_omask_Bfy = amrex::OwnerMask(m_B_fy, m_period, this->vectghost());
       m_omask_Bfz = amrex::OwnerMask(m_B_fz, m_period, this->vectghost());
@@ -106,6 +107,11 @@ public:
    amrex::MultiFab& getB_fy() { return m_B_fy; }
    amrex::MultiFab& getB_fz() { return m_B_fz; }
    amrex::MultiFab& getE_n()  { return m_E_n;  }
+
+   const amrex::iMultiFab& getOmaskB_fx_const() const { return *m_omask_Bfx; }
+   const amrex::iMultiFab& getOmaskB_fy_const() const { return *m_omask_Bfy; }
+   const amrex::iMultiFab& getOmaskB_fz_const() const { return *m_omask_Bfz; }
+   const amrex::iMultiFab& getOmaskE_n_const() const { return *m_omask_En; }
    
    // Return number of ghost cells
    int nghost() const { return m_nghost; }
@@ -157,15 +163,10 @@ public:
 
    void apply_BCs() {
       // Match "valid" nodal data shared across boxes
-      m_B_fx.OverrideSync(m_period);
-      m_B_fy.OverrideSync(m_period);
-      m_B_fz.OverrideSync(m_period);
-      m_E_n.OverrideSync(m_period);
-      
-      m_B_fx.FillBoundary(m_period);
-      m_B_fy.FillBoundary(m_period);
-      m_B_fz.FillBoundary(m_period);
-      m_E_n.FillBoundary(m_period);
+      sync_mf(m_B_fx, m_period);
+      sync_mf(m_B_fy, m_period);
+      sync_mf(m_B_fz, m_period);
+      sync_mf(m_E_n,  m_period);
    }
    
    static amrex::Real dotProduct(const BE& v1, const BE& v2) {
@@ -175,7 +176,10 @@ public:
       amrex::Real dot_En = amrex::MultiFab::Dot(*v1.m_omask_En, v1.m_E_n, 0, v2.m_E_n, 0, 3, v1.nghost());
       
       // Rescale B and E with mu0 and eps0 to avoid bias
-      return (dot_Bfx + dot_Bfy + dot_Bfz)/PhysConst::mu0 + dot_En*PhysConst::eps0;
+      // amrex::Real res = (dot_Bfx + dot_Bfy + dot_Bfz)/PhysConst::mu0 + dot_En*PhysConst::eps0;
+      amrex::Real res = dot_Bfx + dot_Bfy + dot_Bfz + dot_En;
+      
+      return res;
    }
 
    static amrex::Real dotProduct(const BE& v1, const BE& v2, int nghost) {
@@ -185,7 +189,10 @@ public:
       amrex::Real dot_En = amrex::MultiFab::Dot(*v1.m_omask_En, v1.m_E_n, 0, v2.m_E_n, 0, 3, nghost);
       
       // Rescale B and E with mu0 and eps0 to avoid bias
-      return (dot_Bfx + dot_Bfy + dot_Bfz)/PhysConst::mu0 + dot_En*PhysConst::eps0;
+      // amrex::Real res = (dot_Bfx + dot_Bfy + dot_Bfz)/PhysConst::mu0 + dot_En*PhysConst::eps0;
+      amrex::Real res = dot_Bfx + dot_Bfy + dot_Bfz + dot_En;
+      
+      return res;
    }
 
    static void Saxpy_Bfx(BE& lhs, const amrex::MultiFab& rhs_Bfx, amrex::Real a = 1) {
@@ -262,8 +269,68 @@ public:
       BE::linComb_En(lhs, a, rhs_a.m_E_n, b, rhs_b.m_E_n);
    }
 
+   static void linComb_Bfx(BE& lhs, amrex::Real a, const amrex::MultiFab& rhs_a_Bfx, amrex::Real b, const amrex::MultiFab& rhs_b_Bfx, int nghost) {
+      amrex::MultiFab::LinComb(lhs.m_B_fx, a, rhs_a_Bfx, 0, b, rhs_b_Bfx, 0, 0, 1, nghost);
+   }
+   static void linComb_Bfy(BE& lhs, amrex::Real a, const amrex::MultiFab& rhs_a_Bfy, amrex::Real b, const amrex::MultiFab& rhs_b_Bfy, int nghost) {
+      amrex::MultiFab::LinComb(lhs.m_B_fy, a, rhs_a_Bfy, 0, b, rhs_b_Bfy, 0, 0, 1, nghost);
+   }
+   static void linComb_Bfz(BE& lhs, amrex::Real a, const amrex::MultiFab& rhs_a_Bfz, amrex::Real b, const amrex::MultiFab& rhs_b_Bfz, int nghost) {
+      amrex::MultiFab::LinComb(lhs.m_B_fz, a, rhs_a_Bfz, 0, b, rhs_b_Bfz, 0, 0, 1, nghost);
+   }
+   static void linComb_En(BE& lhs, amrex::Real a, const amrex::MultiFab& rhs_a_En, amrex::Real b, const amrex::MultiFab& rhs_b_En, int nghost) {
+      amrex::MultiFab::LinComb(lhs.m_E_n, a, rhs_a_En, 0, b, rhs_b_En, 0, 0, 3, nghost);
+   }
+   
+   static void linComb(BE& lhs, amrex::Real a, const BE& rhs_a, amrex::Real b, const BE& rhs_b, int nghost) {
+      BE::linComb_Bfx(lhs, a, rhs_a.m_B_fx, b, rhs_b.m_B_fx, nghost);
+      BE::linComb_Bfy(lhs, a, rhs_a.m_B_fy, b, rhs_b.m_B_fy, nghost);
+      BE::linComb_Bfz(lhs, a, rhs_a.m_B_fz, b, rhs_b.m_B_fz, nghost);
+      BE::linComb_En(lhs, a, rhs_a.m_E_n, b, rhs_b.m_E_n, nghost);
+   }
+   
+   static void Divide_Bfx(BE& lhs, const amrex::MultiFab& rhs_Bfx) {
+      amrex::MultiFab::Divide(lhs.m_B_fx, rhs_Bfx, 0, 0, 1, rhs_Bfx.nGrow());
+   }
+   static void Divide_Bfy(BE& lhs, const amrex::MultiFab& rhs_Bfy) {
+      amrex::MultiFab::Divide(lhs.m_B_fy, rhs_Bfy, 0, 0, 1, rhs_Bfy.nGrow());
+   }
+   static void Divide_Bfz(BE& lhs, const amrex::MultiFab& rhs_Bfz) {
+      amrex::MultiFab::Divide(lhs.m_B_fz, rhs_Bfz, 0, 0, 1, rhs_Bfz.nGrow());
+   }
+   static void Divide_En(BE& lhs, const amrex::MultiFab& rhs_En) {
+      amrex::MultiFab::Divide(lhs.m_E_n, rhs_En, 0, 0, 3, rhs_En.nGrow());
+   }
+
+   static void Divide(BE& lhs, const BE& rhs) {
+      BE::Divide_Bfx(lhs, rhs.m_B_fx);
+      BE::Divide_Bfy(lhs, rhs.m_B_fy);
+      BE::Divide_Bfz(lhs, rhs.m_B_fz);
+      BE::Divide_En(lhs, rhs.m_E_n);
+   }
+
+   static void Divide_Bfx(BE& lhs, const amrex::MultiFab& rhs_Bfx, int nghost) {
+      amrex::MultiFab::Divide(lhs.m_B_fx, rhs_Bfx, 0, 0, 1, nghost);
+   }
+   static void Divide_Bfy(BE& lhs, const amrex::MultiFab& rhs_Bfy, int nghost) {
+      amrex::MultiFab::Divide(lhs.m_B_fy, rhs_Bfy, 0, 0, 1, nghost);
+   }
+   static void Divide_Bfz(BE& lhs, const amrex::MultiFab& rhs_Bfz, int nghost) {
+      amrex::MultiFab::Divide(lhs.m_B_fz, rhs_Bfz, 0, 0, 1, nghost);
+   }
+   static void Divide_En(BE& lhs, const amrex::MultiFab& rhs_En, int nghost) {
+      amrex::MultiFab::Divide(lhs.m_E_n, rhs_En, 0, 0, 3, nghost);
+   }
+
+   static void Divide(BE& lhs, const BE& rhs, int nghost) {
+      BE::Divide_Bfx(lhs, rhs.m_B_fx, nghost);
+      BE::Divide_Bfy(lhs, rhs.m_B_fy, nghost);
+      BE::Divide_Bfz(lhs, rhs.m_B_fz, nghost);
+      BE::Divide_En(lhs, rhs.m_E_n, nghost);
+   }
+   
    amrex::Real norm2() const {
-      return std::sqrt(this->dotProduct((*this),(*this)));
+      return std::sqrt(this->dotProduct((*this),(*this),0));
    }
 
    void mult_Bfx(amrex::Real fac) {
@@ -289,11 +356,27 @@ public:
       this->mult_En(fac);
    }
    
-   void setVal(amrex::Real val) {
+   void setVal_Bfx(amrex::Real val) {
       m_B_fx.setVal(val);
+   }
+   void setVal_Bfy(amrex::Real val) {
       m_B_fy.setVal(val);
+   }
+   void setVal_Bfz(amrex::Real val) {
       m_B_fz.setVal(val);
+   }
+   void setVal_En(amrex::Real val) {
       m_E_n.setVal(val);
+   }
+   void setVal_Bf(amrex::Real val) {
+      this->setVal_Bfx(val);
+      this->setVal_Bfy(val);
+      this->setVal_Bfz(val);
+   }
+   
+   void setVal(amrex::Real val) {
+      this->setVal_Bf(val);
+      this->setVal_En(val);
    }
 
    // Apply given matrix to B data in x to give E data in Ax (curl B)
@@ -414,26 +497,68 @@ public:
          BL_PROFILE_VAR_STOP(TIMER_mmult_add);
       }
    }
+
+   // Return e^i, "vector" with 0 in all elements of Bf_x except 1 in one
+   // Requires multifab index and spatial indices
+   BE basis_vectorB_fx(const amrex::MFIter& mfi, const int x_ind, const int y_ind, const int z_ind) {
+      BE ret = copy_dim();
+      ret.setVal(0.0);
+
+      amrex::MultiFab& B_fx = ret.getB_fx();
+      
+      const amrex::Array4<amrex::Real>& B_fx_array = B_fx.array(mfi);
+      B_fx_array(x_ind,y_ind,z_ind) = 1;
+
+      return ret;
+   }
+   // Return e^i, "vector" with 0 in all elements of Bf_y except 1 in one
+   // Requires multifab index and spatial indices
+   BE basis_vectorB_fy(const amrex::MFIter& mfi, const int x_ind, const int y_ind, const int z_ind) {
+      BE ret = copy_dim();
+      ret.setVal(0.0);
+
+      amrex::MultiFab& B_fy = ret.getB_fy();
+      
+      const amrex::Array4<amrex::Real>& B_fy_array = B_fy.array(mfi);
+      B_fy_array(x_ind,y_ind,z_ind) = 1;
+
+      return ret;
+   }
+   // Return e^i, "vector" with 0 in all elements of Bf_z except 1 in one
+   // Requires multifab index and spatial indices
+   BE basis_vectorB_fz(const amrex::MFIter& mfi, const int x_ind, const int y_ind, const int z_ind) {
+      BE ret = copy_dim();
+      ret.setVal(0.0);
+
+      amrex::MultiFab& B_fz = ret.getB_fz();
+      
+      const amrex::Array4<amrex::Real>& B_fz_array = B_fz.array(mfi);
+      B_fz_array(x_ind,y_ind,z_ind) = 1;
+
+      return ret;
+   }
+   // Return e^i, "vector" with 0 in all elements of E_n except 1 in one
+   // Requires multifab index and spatial indices
+   BE basis_vectorE_n(const amrex::MFIter& mfi, const int x_ind, const int y_ind, const int z_ind, const int n_ind) {
+      BE ret = copy_dim();
+      ret.setVal(0.0);
+      
+      amrex::MultiFab& E_n = ret.getE_n();
+      
+      const amrex::Array4<amrex::Real>& E_n_array = E_n.array(mfi);
+      E_n_array(x_ind,y_ind,z_ind,n_ind) = 1;
+
+      return ret;
+   }
+
+   void view(int ind);
 };
 
-// Generic GMRES linear operator class; all methods are implemented except for apply(), constructor can be overriden
+// Generic GMRES linear operator base class; all methods are implemented except for apply(), precond() defaults to identity and can be overriden
 // The "vector" is a class BE consisting of MultiFabs of B and E, and ahandful of class methods for norms etc.
 // They cannot be combined into a single MultiFab as they do not share the same grid
-#if USE_CURLB_MATRIX || USE_CURLE_MATRIX || USE_CURRENT_MATRIX
-template <
-#if USE_CURLB_MATRIX
-   typename T,
-#endif
-#if USE_CURLE_MATRIX
-   typename U,
-#endif
-#if USE_CURRENT_MATRIX
-   typename V
-#endif
-   >
-#endif
-class linop {
-private:
+class linop_base {
+protected:
    // BoxArray here has no ghost cells
    amrex::BoxArray m_ba;
    amrex::DistributionMapping m_dm;
@@ -444,32 +569,18 @@ private:
    amrex::Real m_phi;
    amrex::Real m_dV_inv;
    amrex::Periodicity m_period;
-#if USE_CURLB_MATRIX
-   std::array<amrex::LayoutData<T>,3>& m_matA_B2E; // magnetic effect on electric (curl B), each component of B input is separated into different matrices - only changes when BoxArray changes
-#endif
-#if USE_CURLE_MATRIX
-   std::array<amrex::LayoutData<U>,3>& m_matA_E2B; // electric effect on magnetic (curl E), each component of B output is separated into different matrices - only changes when BoxArray changes
-#endif
-#if USE_CURRENT_MATRIX
-   amrex::LayoutData<V>& m_matA_E2E; // electric self-interaction (particle current) - changes every time step
-#endif
    const std::vector<Population>& m_pop_list;
    std::vector<myPContainer>& m_pContainer_list;
    amrex::MultiFab* m_temp_j;
 public:
    using RT = amrex::Real;
    
-   linop(const amrex::BoxArray& ba, const amrex::DistributionMapping& dm, const int nghost, const amrex::GpuArray<RT,3>& dx, const RT dt, const RT theta, const RT phi, const amrex::Periodicity& period,
-#if USE_CURLB_MATRIX
-         std::array<amrex::LayoutData<T>,3>& matA_B2E,
-#endif
-#if USE_CURLE_MATRIX
-         std::array<amrex::LayoutData<U>,3>& matA_E2B,
-#endif
-#if USE_CURRENT_MATRIX
-         amrex::LayoutData<V>& matA_E2E,
-#endif
-         const std::vector<Population>& pop_list, std::vector<myPContainer>& pContainer_list, amrex::MultiFab* temp_j) :
+   linop_base(const amrex::BoxArray& ba, const amrex::DistributionMapping& dm,
+         const int nghost, const amrex::GpuArray<RT,3>& dx, const RT dt,
+         const RT theta, const RT phi, const amrex::Periodicity& period,
+         const std::vector<Population>& pop_list,
+         std::vector<myPContainer>& pContainer_list,
+         amrex::MultiFab* temp_j) :
       m_ba(convert(ba,AMReXConst::btype_c)),
       m_dm(dm),
       m_nghost(nghost),
@@ -479,27 +590,28 @@ public:
       m_phi(phi),
       m_dV_inv(1/math::product(dx)),
       m_period(period),
-#if USE_CURLB_MATRIX
-      m_matA_B2E(matA_B2E),
-#endif
-#if USE_CURLE_MATRIX
-      m_matA_E2B(matA_E2B),
-#endif
-#if USE_CURRENT_MATRIX
-      m_matA_E2E(matA_E2E),
-#endif
       m_pop_list(pop_list),
       m_pContainer_list(pContainer_list),
-      m_temp_j(temp_j) {}
-
-   virtual ~linop() = default;
+      m_temp_j(temp_j)
+   {}
+      virtual ~linop_base() = default;
    
-   linop(const linop&) = delete;
-   linop& operator=(const linop&) = delete;
+   linop_base(const linop_base&) = delete;
+   linop_base& operator=(const linop_base&) = delete;
 
-   linop(linop&&) = default;
-   linop& operator=(linop&&) = default;
+   linop_base(linop_base&&) = default;
+   linop_base& operator=(linop_base&&) = default;
+
+   // Getters
+   amrex::BoxArray getBoxArray() { return m_ba; }
+   amrex::DistributionMapping getDistributionMapping() { return m_dm; }
+   int getNGhost() { return m_nghost; }
+   amrex::GpuArray<RT,3> getDx() { return m_dx; }
+   RT getDt() { return m_dt; }
+   RT getTheta() { return m_theta; }
+   RT getPhi() { return m_phi; }
    
+   // Setters
    void setBoxArray(const amrex::BoxArray& ba) {
       m_ba = convert(ba,AMReXConst::btype_c);
    }
@@ -524,67 +636,47 @@ public:
    }
    
    // Actual operator matrix product, i.e. x input, Ax output
-   void apply(BE& Ax, const BE& x) {
-      BL_PROFILE("gmres_apply()");
-      
-      // Ax is reset to match x (except ghost cells)
-      BE::Copy(Ax,x,0);
-      
-      // Each operator - curl B, curl E, current - can be applied as matrix or direct operator
-      // For direct operator, provide nullptr to linop construction
-      
-      BL_PROFILE_VAR("apply_matrix_B2E()",TIMER_curl_Bf);
-#if USE_CURLE_MATRIX
-      BE::apply_matrix_B2E(Ax, x, *m_matA_B2E, -m_dt*m_theta*math::square(PhysConst::c));
-#else
-      curl_f2n(Ax.getE_n(), x.getB_fx_const(), x.getB_fy_const(), x.getB_fz_const(), m_dx, -m_dt*m_theta*math::square(PhysConst::c));
-#endif
-      BL_PROFILE_VAR_STOP(TIMER_curl_Bf);
-   
-      BL_PROFILE_VAR("apply_matrix_E2B()",TIMER_curl_En);
-#if USE_CURLB_MATRIX
-      BE::apply_matrix_E2B(Ax, x, *m_matA_E2B, m_dt*m_theta);
-#else
-      curl_n2f(Ax.getB_fx(), Ax.getB_fy(), Ax.getB_fz(), x.getE_n_const(), m_dx, m_dt*m_theta);
-#endif
-      BL_PROFILE_VAR_STOP(TIMER_curl_En);   
-      
-      BL_PROFILE_VAR("gmres_current",TIMER_current);
-#if USE_CURRENT_MATRIX
-      BE::apply_matrix_E2E(Ax, x, *m_matA_E2E, m_dt*m_theta/PhysConst::eps0);
-#else
-      // amrex::Print() << "j_E_{n+1}: " << std::endl;
-      compute_j_E_all(Ax.getE_n(), *m_temp_j, m_dt, m_phi, x.getB_fx_const(), x.getB_fy_const(), x.getB_fz_const(), x.getE_n_const(), m_pContainer_list, m_pop_list, m_dt*m_theta/PhysConst::eps0);
-#endif
-      // amrex::Print() << "E_{n+1}: " << std::endl;
-      // view_MultiFab(x.getE_n_const(), -1);
-      
-      // amrex::Print() << "Current due to E_{n+1} + E_{n+1}: " << std::endl;
-      // view_MultiFab(Ax.getE_n_const(), -1);
-      
-      BL_PROFILE_VAR_STOP(TIMER_current);
-   }
+   // Must be given in derived classes
+   virtual void apply(BE& Ax, const BE& x) = 0;
    
    // Assign lhs = rhs
    static void assign(BE& lhs, const BE& rhs) {
-      BE::Copy(lhs,rhs);
-      lhs.apply_BCs();
+      BE::Copy(lhs,rhs,0);
+      // lhs.apply_BCs();
    }
    
    // Dot product of v1 and v2
    static RT dotProduct(const BE& v1, const BE& v2) {
-      return BE::dotProduct(v1,v2);
+      return BE::dotProduct(v1,v2,0);
    }
    
    // lhs += a*rhs
    static void increment(BE& lhs, const BE& rhs, RT a) {
-      BE::Saxpy(lhs,rhs,a);
-      lhs.apply_BCs();
+      // amrex::Real before = BE::dotProduct(lhs, lhs);
+      BE::Saxpy(lhs,rhs,0,a);
+      // amrex::Real after = BE::dotProduct(lhs, lhs);
+      
+      // amrex::Print() << "increment coefficient = " << a
+      //                << ", norm2 before = " << before
+      //                << ", norm2 after = " << after << "\n";
+      
+      // lhs.apply_BCs();
    }
    
    // lhs = a*rhs_a + b*rhs_b
    static void linComb(BE& lhs, RT a, const BE& rhs_a, RT b, const BE& rhs_b) {
-      BE::linComb(lhs,a,rhs_a,b,rhs_b);
+      BE::linComb(lhs,a,rhs_a,b,rhs_b,0);
+      // lhs.apply_BCs();
+   }
+
+   // Apply right preconditioning, i.e. solve P(lhs) = rhs for preconditioning P
+   // P should be an approximation for A
+   // base class here uses identity; can be overriden
+   virtual void precond(BE& lhs, const BE& rhs) {
+      lhs = makeVecLHS();
+
+      BE::Copy(lhs,rhs,0);
+
       lhs.apply_BCs();
    }
    
@@ -597,20 +689,290 @@ public:
    // 2-norm of v
    static RT norm2(const BE& v) { return v.norm2(); }
    
-   // Apply right preconditioning, i.e. solve P(lhs) = rhs for preconditioning P
-   // P should be an approximation for A
-   // for now we use identity, could use A without particles
-   static void precond(BE& lhs, const BE& rhs) {
-      BE::Copy(lhs,rhs,0);
-      lhs.apply_BCs();
-   }
-   
    // Multiply vector v by factor fac
    static void scale(BE& v, RT fac) { v.mult(fac); }
    
    // Set vector to zero
    static void setToZero(BE& v) { v.setVal(0.0); }
 };
+
+// Current-free GMRES linear operator class
+#if USE_CURLB_MATRIX || USE_CURLE_MATRIX
+template <
+#if USE_CURLB_MATRIX
+   typename T,
+#endif
+#if USE_CURLE_MATRIX
+   typename U,
+#endif
+   >
+#endif
+class linop_noCurrent : public linop_base {
+private:
+#if USE_CURLB_MATRIX
+   std::array<amrex::LayoutData<T>,3>& m_matA_B2E; // magnetic effect on electric (curl B), each component of B input is separated into different matrices - only changes when BoxArray changes
+#endif
+#if USE_CURLE_MATRIX
+   std::array<amrex::LayoutData<U>,3>& m_matA_E2B; // electric effect on magnetic (curl E), each component of B output is separated into different matrices - only changes when BoxArray changes
+#endif
+public:
+   using RT = amrex::Real;
+   
+   linop_noCurrent(const amrex::BoxArray& ba, const amrex::DistributionMapping& dm, const int nghost, const amrex::GpuArray<RT,3>& dx, const RT dt, const RT theta, const RT phi, const amrex::Periodicity& period,
+#if USE_CURLB_MATRIX
+         std::array<amrex::LayoutData<T>,3>& matA_B2E,
+#endif
+#if USE_CURLE_MATRIX
+         std::array<amrex::LayoutData<U>,3>& matA_E2B,
+#endif
+         const std::vector<Population>& pop_list, std::vector<myPContainer>& pContainer_list, amrex::MultiFab* temp_j) :
+      linop_base(ba, dm, nghost, dx, dt, theta, phi, period, pop_list, pContainer_list, temp_j)
+#if USE_CURLB_MATRIX
+      , m_matA_B2E(matA_B2E)
+#endif
+#if USE_CURLE_MATRIX
+      , m_matA_E2B(matA_E2B)
+#endif
+   {}
+
+   // Actual operator matrix product, i.e. x input, Ax output
+   void apply(BE& Ax, const BE& x) {
+      BL_PROFILE("gmres_precond_apply()");
+
+      // BE& x_tmp = const_cast<BE&>(x);
+      BE x_tmp = makeVecLHS();
+      assign(x_tmp,x);
+      
+      x_tmp.apply_BCs();
+      
+      // amrex::Print() << std::endl;
+      // view_MultiFab(x_tmp.getB_fx_const());
+      
+      // Ax is reset to match x_tmp (except ghost cells)
+      BE::Copy(Ax,x_tmp,0);
+      
+      // Each operator - curl B, curl E, current - can be applied as matrix or direct operator
+      // For direct operator, provide nullptr to linop construction
+      
+      BL_PROFILE_VAR("apply_matrix_B2E()",TIMER_curl_Bf);
+#if USE_CURLE_MATRIX
+      BE::apply_matrix_B2E(Ax, x_tmp, *m_matA_B2E, -m_dt*m_theta*math::square(PhysConst::c));
+#else
+      curl_f2n(Ax.getE_n(), x_tmp.getB_fx_const(), x_tmp.getB_fy_const(), x_tmp.getB_fz_const(), m_dx, -m_dt*m_theta*math::square(PhysConst::c));
+#endif
+      BL_PROFILE_VAR_STOP(TIMER_curl_Bf);
+   
+      BL_PROFILE_VAR("apply_matrix_E2B()",TIMER_curl_En);
+#if USE_CURLB_MATRIX
+      BE::apply_matrix_E2B(Ax, x_tmp, *m_matA_E2B, m_dt*m_theta);
+#else
+      curl_n2f(Ax.getB_fx(), Ax.getB_fy(), Ax.getB_fz(), x_tmp.getE_n_const(), m_dx, m_dt*m_theta);
+#endif
+      BL_PROFILE_VAR_STOP(TIMER_curl_En);
+   }
+};
+
+// Main GMRES linear operator class
+#if USE_CURLB_MATRIX || USE_CURLE_MATRIX || USE_CURRENT_MATRIX
+template <
+#if USE_CURLB_MATRIX
+   typename T,
+#endif
+#if USE_CURLE_MATRIX
+   typename U,
+#endif
+#if USE_CURRENT_MATRIX
+   typename V
+#endif
+   >
+#endif
+class linop : public linop_base {
+private:
+#if USE_CURLB_MATRIX
+   const std::array<amrex::LayoutData<T>,3>& m_matA_B2E; // magnetic effect on electric (curl B), each component of B input is separated into different matrices - only changes when BoxArray changes
+#endif
+#if USE_CURLE_MATRIX
+   const std::array<amrex::LayoutData<U>,3>& m_matA_E2B; // electric effect on magnetic (curl E), each component of B output is separated into different matrices - only changes when BoxArray changes
+#endif
+#if USE_CURRENT_MATRIX
+   const amrex::LayoutData<V>& m_matA_E2E; // electric self-interaction (particle current) - changes every time step
+#else
+   // If not using current matrix, initial B must be stored for correct j_E calculation
+   // Not necessary with current matrix as initial B is 'baked-in'
+   const amrex::MultiFab& m_B_fx_init;
+   const amrex::MultiFab& m_B_fy_init;
+   const amrex::MultiFab& m_B_fz_init;
+#endif
+#if USE_CURRENT_FREE_PRECOND
+   amrex::GMRES<BE,linop_noCurrent
+   #if USE_CURLB_MATRIX || USE_CURLE_MATRIX
+          <
+      #if USE_CURLB_MATRIX
+         T,
+      #endif
+      #if USE_CURLE_MATRIX
+         U,
+      #endif
+         >
+   #endif
+         >& m_gmres_precond;
+   BE& m_b;
+   amrex::Real m_precond_rtol;
+   amrex::Real m_precond_atol;
+#endif
+public:
+   using RT = amrex::Real;
+   
+   linop(const amrex::BoxArray& ba, const amrex::DistributionMapping& dm, const int nghost, const amrex::GpuArray<RT,3>& dx, const RT dt, const RT theta, const RT phi, const amrex::Periodicity& period,
+#if USE_CURLB_MATRIX
+         const std::array<amrex::LayoutData<T>,3>& matA_B2E,
+#endif
+#if USE_CURLE_MATRIX
+         const std::array<amrex::LayoutData<U>,3>& matA_E2B,
+#endif
+#if USE_CURRENT_MATRIX
+         const amrex::LayoutData<V>& matA_E2E,
+#else
+         const amrex::MultiFab& B_fx_init,
+         const amrex::MultiFab& B_fy_init,
+         const amrex::MultiFab& B_fz_init,
+#endif
+#if USE_CURRENT_FREE_PRECOND
+         amrex::GMRES<BE,linop_noCurrent
+   #if USE_CURLB_MATRIX || USE_CURLE_MATRIX
+          <
+      #if USE_CURLB_MATRIX
+         T,
+      #endif
+      #if USE_CURLE_MATRIX
+         U,
+      #endif
+         >
+   #endif
+         >& gmres_precond, BE& b, RT precond_rtol, RT precond_atol,
+#endif
+         const std::vector<Population>& pop_list, std::vector<myPContainer>& pContainer_list, amrex::MultiFab* temp_j) :
+      linop_base(ba, dm, nghost, dx, dt, theta, phi, period, pop_list, pContainer_list, temp_j)
+#if USE_CURLB_MATRIX
+      , m_matA_B2E(matA_B2E)
+#endif
+#if USE_CURLE_MATRIX
+      , m_matA_E2B(matA_E2B)
+#endif
+#if USE_CURRENT_MATRIX
+      , m_matA_E2E(matA_E2E)
+#else
+      , m_B_fx_init(B_fx_init)
+      , m_B_fy_init(B_fy_init)
+      , m_B_fz_init(B_fz_init)
+#endif
+#if USE_CURRENT_FREE_PRECOND
+      , m_gmres_precond(gmres_precond)
+      , m_b(b)
+      , m_precond_rtol(precond_rtol)
+      , m_precond_atol(precond_atol)
+#endif
+      
+   {}
+   
+   // Actual operator matrix product, i.e. x input, Ax output
+   void apply(BE& Ax, const BE& x) {
+      BL_PROFILE("gmres_apply()");
+
+      // BE& x_tmp = const_cast<BE&>(x);
+      BE x_tmp = makeVecLHS();
+      assign(x_tmp,x);
+      
+      x_tmp.apply_BCs();
+      
+      // amrex::Print() << std::endl;
+      // view_MultiFab(x_tmp.getB_fx_const());
+      
+      // Ax is reset to match x_tmp (except ghost cells)
+      BE::Copy(Ax,x_tmp,0);
+      
+      // Each operator - curl B, curl E, current - can be applied as matrix or direct operator
+      // For direct operator, provide nullptr to linop construction
+      
+      BL_PROFILE_VAR("apply_matrix_B2E()",TIMER_curl_Bf);
+#if USE_CURLE_MATRIX
+      BE::apply_matrix_B2E(Ax, x_tmp, *m_matA_B2E, -m_dt*m_theta*math::square(PhysConst::c));
+#else
+      curl_f2n(Ax.getE_n(), x_tmp.getB_fx_const(), x_tmp.getB_fy_const(), x_tmp.getB_fz_const(), m_dx, -m_dt*m_theta*math::square(PhysConst::c));
+#endif
+      BL_PROFILE_VAR_STOP(TIMER_curl_Bf);
+   
+      BL_PROFILE_VAR("apply_matrix_E2B()",TIMER_curl_En);
+#if USE_CURLB_MATRIX
+      BE::apply_matrix_E2B(Ax, x_tmp, *m_matA_E2B, m_dt*m_theta);
+#else
+      curl_n2f(Ax.getB_fx(), Ax.getB_fy(), Ax.getB_fz(), x_tmp.getE_n_const(), m_dx, m_dt*m_theta);
+#endif
+      BL_PROFILE_VAR_STOP(TIMER_curl_En);   
+      
+      BL_PROFILE_VAR("gmres_current",TIMER_current);
+#if USE_CURRENT_MATRIX
+      BE::apply_matrix_E2E(Ax, x_tmp, *m_matA_E2E, m_dt*m_theta/PhysConst::eps0);
+#else
+      // amrex::Print() << "j_E_{n+1}: " << std::endl;
+      compute_j_E_all(Ax.getE_n(), *m_temp_j, m_dt, m_phi, m_B_fx_init, m_B_fy_init, m_B_fz_init, x_tmp.getE_n_const(), m_pContainer_list, m_pop_list, m_dt*m_theta/PhysConst::eps0);
+#endif
+      // Ax.apply_BCs();
+      // amrex::Print() << "E_{n+1}: " << std::endl;
+      // view_MultiFab(x_tmp.getE_n_const(), -1);
+      
+      // amrex::Print() << "Current due to E_{n+1} + E_{n+1}: " << std::endl;
+      // amrex::Print() << "B_fx:" << std::endl;
+      // view_MultiFab(Ax.getB_fx_const(), -1);
+      // amrex::Print() << "B_fy:" << std::endl;
+      // view_MultiFab(Ax.getB_fy_const(), -1);
+      // amrex::Print() << "B_fz:" << std::endl;
+      // view_MultiFab(Ax.getB_fz_const(), -1);
+      // amrex::Print() << "E_n:" << std::endl;
+      // view_MultiFab(Ax.getE_n_const(), -1);
+      
+      BL_PROFILE_VAR_STOP(TIMER_current);
+   }
+   
+   // Apply right preconditioning, i.e. solve P(lhs) = rhs for preconditioning P
+   // P should be an approximation for A
+   // for now we use identity, could use A without particles
+   // or trace of A (easy to invert)
+   void precond(BE& lhs, const BE& rhs) {
+      lhs = makeVecLHS();
+      
+      BE::Copy(lhs,rhs,0);
+
+#if USE_CURRENT_FREE_PRECOND
+      amrex::Print() << "Solving current-free preconditioning system" << std::endl;
+      // amrex::Print() << "rhs_Bfx: " << std::endl;
+      // view_MultiFab(rhs.getB_fx_const(), -1);
+      // amrex::Print() << "rhs_Bfy: " << std::endl;
+      // view_MultiFab(rhs.getB_fy_const(), -1);
+      // amrex::Print() << "rhs_Bfz: " << std::endl;
+      // view_MultiFab(rhs.getB_fz_const(), -1);
+      // amrex::Print() << "rhs_En:  " << std::endl;
+      // view_MultiFab(rhs.getE_n_const(), -1);
+      
+      m_gmres_precond.solve(lhs, rhs, m_precond_rtol, m_precond_atol);
+
+      lhs.apply_BCs();
+      
+      // amrex::Print() << "lhs_Bfx: " << std::endl;
+      // view_MultiFab(lhs.getB_fx_const(), -1);
+      // amrex::Print() << "lhs_Bfy: " << std::endl;
+      // view_MultiFab(lhs.getB_fy_const(), -1);
+      // amrex::Print() << "lhs_Bfz: " << std::endl;
+      // view_MultiFab(lhs.getB_fz_const(), -1);
+      // amrex::Print() << "lhs_En:  " << std::endl;
+      // view_MultiFab(lhs.getE_n_const(), -1);
+#endif
+      
+   }
+};
+
+// Compute the matrix representation of a linear operator
+matrix<amrex::Real> get_operator_matrix(linop_base& linear_operator);
 
 // Advance B and E fields by solving gmres system using matrices
 // all three can be freely chosen as sparse or not
@@ -629,15 +991,24 @@ template <
 #endif
 inline void gmres_step(BE& x, const amrex::MultiFab& jHat, amrex::MultiFab& temp_j, std::vector<Population>& pop_list, std::vector<myPContainer>& pContainer_list,
 #if USE_CURLB_MATRIX
-                std::array<amrex::LayoutData<T>,3>& matA_B2E,
+   const std::array<amrex::LayoutData<T>,3>& matA_B2E,
 #endif
 #if USE_CURLE_MATRIX
-                std::array<amrex::LayoutData<U>,3>& matA_E2B,
+   const std::array<amrex::LayoutData<U>,3>& matA_E2B,
 #endif
 #if USE_CURRENT_MATRIX
-                amrex::LayoutData<V>& matA_E2E,
+   const amrex::LayoutData<V>& matA_E2E,
+#else
+   const amrex::MultiFab& B_fx_init,
+   const amrex::MultiFab& B_fy_init,
+   const amrex::MultiFab& B_fz_init,
 #endif
-                       const amrex::GpuArray<amrex::Real,3>& dx, const amrex::Real dt, const amrex::Real theta, const amrex::Real phi, const amrex::Real rtol, const amrex::Real atol, const int verbosity = 0, const int max_gmres = 2000) {
+   const amrex::GpuArray<amrex::Real,3>& dx, const amrex::Real dt, const amrex::Real theta, const amrex::Real phi, const amrex::Real rtol, const amrex::Real atol,
+#if USE_CURRENT_FREE_PRECOND
+   const amrex::Real rtol_precond,
+   const amrex::Real atol_precond,
+#endif
+   const int verbosity = 0, const int max_gmres = 2000) {
    BL_PROFILE("gmres_step()");
    
    // To prevent reallocation every step, state vector b is pre-allocated static
@@ -659,9 +1030,58 @@ inline void gmres_step(BE& x, const amrex::MultiFab& jHat, amrex::MultiFab& temp
    
    BE::Saxpy_En(b, jHat, -dt/PhysConst::eps0);
 
-   // amrex::Print() << "b_En: " << std::endl;
-   // view_MultiFab(b.getE_n(), -1);
-      
+   // amrex::Print() << "b_Bfx: " << std::endl;
+   // view_MultiFab(b.getB_fx_const(), -1);
+   // amrex::Print() << "b_Bfy: " << std::endl;
+   // view_MultiFab(b.getB_fy_const(), -1);
+   // amrex::Print() << "b_Bfz: " << std::endl;
+   // view_MultiFab(b.getB_fz_const(), -1);
+   // amrex::Print() << "b_En:  " << std::endl;
+   // view_MultiFab(b.getE_n_const(), -1);
+
+#if USE_CURRENT_FREE_PRECOND
+   linop_noCurrent
+#if USE_CURLB_MATRIX || USE_CURLE_MATRIX
+      <
+   #if USE_CURLB_MATRIX
+      T,
+   #endif
+   #if USE_CURLE_MATRIX
+      U,
+   #endif
+   #if USE_CURRENT_MATRIX
+      V
+   #endif
+      >
+#endif
+      precond_operator(x.getBoxArray(), x.getDistributionMap(), x.nghost(), dx, dt, theta, phi, x.getPeriod(),
+#if USE_CURLB_MATRIX
+                       matA_B2E,
+#endif
+#if USE_CURLE_MATRIX
+                       matA_E2B,
+#endif
+                       pop_list, pContainer_list, &temp_j);
+
+   amrex::GMRES<BE,linop_noCurrent
+#if USE_CURLB_MATRIX || USE_CURLE_MATRIX
+                <
+   #if USE_CURLB_MATRIX
+                   T,
+   #endif
+   #if USE_CURLE_MATRIX
+                   U,
+   #endif
+                >
+#endif
+               > gmres_precond_solver;
+   
+   gmres_precond_solver.define(precond_operator);
+   gmres_precond_solver.setVerbose(1);
+   gmres_precond_solver.setMaxIters(max_gmres);
+   // gmres_precond_solver.setRestartLength(1);
+   gmres_precond_solver.setInitialGuessNonzero(true);
+#endif
    linop
 #if USE_CURLB_MATRIX || USE_CURLE_MATRIX || USE_CURRENT_MATRIX
       <
@@ -678,13 +1098,20 @@ inline void gmres_step(BE& x, const amrex::MultiFab& jHat, amrex::MultiFab& temp
 #endif
       gmres_operator(x.getBoxArray(), x.getDistributionMap(), x.nghost(), dx, dt, theta, phi, x.getPeriod(),
 #if USE_CURLB_MATRIX
-      matA_B2E,
+                     matA_B2E,
 #endif
 #if USE_CURLE_MATRIX
-      matA_E2B,
+                     matA_E2B,
 #endif
 #if USE_CURRENT_MATRIX
-      matA_E2E,
+                     matA_E2E,
+#else
+                     B_fx_init,
+                     B_fy_init,
+                     B_fz_init,
+#endif
+#if USE_CURRENT_FREE_PRECOND
+                     gmres_precond_solver, b, rtol_precond, atol_precond,
 #endif
                      pop_list, pContainer_list, &temp_j);
    
@@ -703,28 +1130,63 @@ inline void gmres_step(BE& x, const amrex::MultiFab& jHat, amrex::MultiFab& temp
          >
 #endif
           > gmres_solver;
-
+   
    // amrex::Print() << "E_n: ";
    // view_MultiFab(x.getE_n_const());
    
    gmres_solver.define(gmres_operator);
    gmres_solver.setVerbose(verbosity);
    gmres_solver.setMaxIters(max_gmres);
+   // gmres_solver.setRestartLength(1);
    gmres_solver.setInitialGuessNonzero(true);
+#if USE_CURRENT_FREE_PRECOND
+   gmres_solver.setFlexible(true);
+#endif
+   amrex::Print() << "GMRES: Solver start" << std::endl;
    gmres_solver.solve(x, b, rtol, atol);
+   
+   BE
+      x_tmp = gmres_operator.makeVecLHS(),
+      Ax = gmres_operator.makeVecRHS(),
+      res = gmres_operator.makeVecRHS();
 
+   gmres_operator.assign(x_tmp, x);
+   gmres_operator.apply(Ax, x_tmp);
+   gmres_operator.linComb(res, 1.0, b, -1.0, Ax);
+
+   // amrex::Print() << "Inter. res:     " << gmres_operator.norm2(res) << std::endl;
+   
+   // gmres_solver.solve(x, b, rtol, atol);
+
+   // matrix<amrex::Real> mat = get_operator_matrix(gmres_operator);
+   
+   // for (size_t row_ind = 0; row_ind < mat.get_nrows(); ++row_ind) {
+   //    for (size_t col_ind = 0; col_ind < mat.get_ncols(); ++col_ind) {
+   //       amrex::Print() << mat(row_ind,col_ind) << ", ";
+   //    }
+   //    amrex::Print() << std::endl;
+   // }
+   
+   x.apply_BCs();
+   
    // amrex::Print() << "Final Bx_{n+1}: ";
-   // view_MultiFab(x.getB_fx_const());
+   // view_MultiFab(x.getB_fx_const(),-1);
    // amrex::Print() << "Final By_{n+1}: ";
-   // view_MultiFab(x.getB_fy_const());
+   // view_MultiFab(x.getB_fy_const(),-1);
    // amrex::Print() << "Final Bz_{n+1}: ";
-   // view_MultiFab(x.getB_fz_const());
+   // view_MultiFab(x.getB_fz_const(),-1);
    // amrex::Print() << "Final E_{n+1}:  ";
-   // view_MultiFab(x.getE_n_const());
+   // view_MultiFab(x.getE_n_const(),-1);
 
-   BE Ax = x.copy_dim(0);
-   gmres_operator.apply(Ax, x);
+   // BE
+   x_tmp = gmres_operator.makeVecLHS();
+   Ax = gmres_operator.makeVecRHS();
+   res = gmres_operator.makeVecRHS();
 
+   gmres_operator.assign(x_tmp, x);
+   gmres_operator.apply(Ax, x_tmp);
+   gmres_operator.linComb(res, 1.0, b, -1.0, Ax);
+   
    // amrex::Print() << "Final Ax Bx:    ";
    // view_MultiFab(Ax.getB_fx_const());
    // amrex::Print() << "Final Ax By:    ";
@@ -734,25 +1196,24 @@ inline void gmres_step(BE& x, const amrex::MultiFab& jHat, amrex::MultiFab& temp
    // amrex::Print() << "Final Ax E:     ";
    // view_MultiFab(Ax.getE_n_const());
 
-   // amrex::Print() << "b-Vector B_x:   ";
+   // amrex::Print() << "b-Vector Bx:    ";
    // view_MultiFab(b.getB_fx_const());
-   // amrex::Print() << "b-Vector B_y:   ";
+   // amrex::Print() << "b-Vector By:    ";
    // view_MultiFab(b.getB_fy_const());
-   // amrex::Print() << "b-Vector B_z:   ";
+   // amrex::Print() << "b-Vector Bz:    ";
    // view_MultiFab(b.getB_fz_const());
    // amrex::Print() << "b-Vector E:     ";
    // view_MultiFab(b.getE_n_const());
 
-   // BE::Saxpy(Ax,b,-1.0);
-
    // amrex::Print() << "Final res Bx:   ";
-   // view_MultiFab(Ax.getB_fx_const());
+   // view_MultiFab(res.getB_fx_const());
    // amrex::Print() << "Final res By:   ";
-   // view_MultiFab(Ax.getB_fy_const());
+   // view_MultiFab(res.getB_fy_const());
    // amrex::Print() << "Final res Bz:   ";
-   // view_MultiFab(Ax.getB_fz_const());
+   // view_MultiFab(res.getB_fz_const());
    // amrex::Print() << "Final res E:    ";
-   // view_MultiFab(Ax.getE_n_const());
+   // view_MultiFab(res.getE_n_const());
+   amrex::Print() << "Final res:      " << gmres_operator.norm2(res) << std::endl;
    
    int gmres_status = gmres_solver.getStatus();
    

@@ -130,32 +130,32 @@ inline std::array<amrex::MultiFab,3> node2edge(const amrex::MultiFab& node_data,
 // Interpolate node data to position r; input is Array4 not MultiFab
 // so position must be inside box real bounds
 template <typename T>
-T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::RealVect& loc, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding nodes are at x = i, i+1; y = j, j+1; z = k, k+1
-   
-   const std::array<std::array<amrex::Real,2>,3> weights = {
-      CIC_weights_1D(xpos, dx[0], cell_indices[0], dom_min[0], 1),
-      CIC_weights_1D(ypos, dx[1], cell_indices[1], dom_min[1], 1),
-      CIC_weights_1D(zpos, dx[2], cell_indices[2], dom_min[2], 1)
-   };
+
+   // const std::array<std::array<amrex::Real,2>,3> weights = {
+   //    CIC_weights_1D(loc[0], dx[0], cell_indices[0], dom_min[0], 1),
+   //    CIC_weights_1D(loc[1], dx[1], cell_indices[1], dom_min[1], 1),
+   //    CIC_weights_1D(loc[2], dx[2], cell_indices[2], dom_min[2], 1)
+   // };
+   const std::array<std::array<amrex::Real,2>,3> weights = CIC_weights_3D(loc, dx, cell_indices, dom_min, 1);
 
    T ret{};
    for (int ii=0; ii<2; ++ii) {
+      const int x_ind = cell_indices[0]+ii;
       const amrex::Real x_weight = weights[0][ii];
       for (int jj=0; jj<2; ++jj) {
+         const int y_ind = cell_indices[1]+jj;
          const amrex::Real xy_weight = x_weight*weights[1][jj];
          for (int kk=0; kk<2; ++kk) {
+            const int z_ind = cell_indices[2]+kk;
             const amrex::Real xyz_weight = xy_weight*weights[2][kk];
-            const int
-               x_index = cell_indices[0]+ii,
-               y_index = cell_indices[1]+jj,
-               z_index = cell_indices[2]+kk;
             if constexpr (std::is_same_v<T, amrex::Real>) {
-               ret += node_array(x_index,y_index,z_index)*xyz_weight;
+               ret += node_array(x_ind,y_ind,z_ind)*xyz_weight;
             } else {
                for (int nn=0; nn<3; ++nn) {
-                  ret[nn] += node_array(x_index,y_index,z_index,nn)*xyz_weight;
+                  ret[nn] += node_array(x_ind,y_ind,z_ind,nn)*xyz_weight;
                }
             }
          }
@@ -168,52 +168,110 @@ T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real x
 // cell_indices not already given; note that these should be nearest cell
 // i.e. call get_pos_index with index type 1
 template <typename T>
-T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+T node2r(const amrex::Array4<const amrex::Real>& node_array, const amrex::RealVect& loc, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding nodes are at x = i, i+1; y = j, j+1; z = k, k+1
    
-   const amrex::IntVect cell_indices = {
-      get_pos_index(xpos, dx[0], dom_min[0], 1),
-      get_pos_index(ypos, dx[1], dom_min[1], 1),
-      get_pos_index(zpos, dx[2], dom_min[2], 1)
-   };
+   // const amrex::IntVect cell_indices = {
+   //    get_pos_index(loc[0], dx[0], dom_min[0], 1),
+   //    get_pos_index(loc[1], dx[1], dom_min[1], 1),
+   //    get_pos_index(loc[2], dx[2], dom_min[2], 1)
+   // };
+   const amrex::IntVect cell_indices = get_pos_indices(loc, dx, dom_min, 1);
 
-   return node2r<T>(node_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
+   return node2r<T>(node_array, loc, cell_indices, dx, dom_min);
+}
+
+// Interpolate node data to position r; input is Array4 not MultiFab
+// so position must be inside box real bounds
+template <typename T>
+T cell2r(const amrex::Array4<const amrex::Real>& cell_array, const amrex::RealVect& loc, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+   // Cell indices (i,j,k) containing given position
+   // Surrounding cells are at x = i, i+1; y = j, j+1; z = k, k+1
+
+   // const std::array<std::array<amrex::Real,2>,3> weights = {
+   //    CIC_weights_1D(loc[0], dx[0], cell_indices[0], dom_min[0], 1),
+   //    CIC_weights_1D(loc[1], dx[1], cell_indices[1], dom_min[1], 1),
+   //    CIC_weights_1D(loc[2], dx[2], cell_indices[2], dom_min[2], 1)
+   // };
+   const std::array<std::array<amrex::Real,2>,3> weights = CIC_weights_3D(loc, dx, cell_indices, dom_min, 1);
+
+   T ret{};
+   for (int ii=0; ii<2; ++ii) {
+      const int x_ind = cell_indices[0]+ii;
+      const amrex::Real x_weight = weights[0][ii];
+      for (int jj=0; jj<2; ++jj) {
+         const int y_ind = cell_indices[1]+jj;
+         const amrex::Real xy_weight = x_weight*weights[1][jj];
+         for (int kk=0; kk<2; ++kk) {
+            const int z_ind = cell_indices[2]+kk;
+            const amrex::Real xyz_weight = xy_weight*weights[2][kk];
+            if constexpr (std::is_same_v<T, amrex::Real>) {
+               ret += cell_array(x_ind,y_ind,z_ind)*xyz_weight;
+            } else {
+               for (int nn=0; nn<3; ++nn) {
+                  ret[nn] += cell_array(x_ind,y_ind,z_ind,nn)*xyz_weight;
+               }
+            }
+         }
+      }
+   }
+
+   return ret;
+}
+
+// Cell2r interpolates cell-based data to point r based on 0th order reconstruction (piecewise constant)
+// cell_indices not already given; note that these should be nearest cell
+// i.e. call get_pos_index with index type 1
+template <typename T>
+T cell2r(const amrex::Array4<const amrex::Real>& cell_array, const amrex::RealVect& loc, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+   // Cell indices (i,j,k) containing given position
+   
+   // const amrex::IntVect cell_indices = {
+   //    get_pos_index(loc[0], dx[0], dom_min[0], 1),
+   //    get_pos_index(loc[1], dx[1], dom_min[1], 1),
+   //    get_pos_index(loc[2], dx[2], dom_min[2], 1)
+   // };
+   const amrex::IntVect cell_indices = get_pos_indices(loc, dx, dom_min, 1);
+
+   return cell2r<T>(cell_array, loc, cell_indices, dx, dom_min);
 }
 
 // Interpolate face fields to point in cell
-std::array<amrex::Real,3> face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
+amrex::RealVect face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::RealVect& loc, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
 
 // cell_indices not already given; note that these should be nearest cell
 // i.e. call get_pos_index with index type 1
-inline std::array<amrex::Real,3> face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+inline amrex::RealVect face2r(const amrex::Array4<const amrex::Real>& xface_array, const amrex::Array4<const amrex::Real>& yface_array, const amrex::Array4<const amrex::Real>& zface_array, const amrex::RealVect& loc, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding faces are at x = i, i+1; y = j, j+1; z = k, k+1
 
-   const amrex::IntVect cell_indices = {
-      get_pos_index(xpos, dx[0], dom_min[0], 1),
-      get_pos_index(ypos, dx[1], dom_min[1], 1),
-      get_pos_index(zpos, dx[2], dom_min[2], 1)
-   };
+   // const amrex::IntVect cell_indices = {
+   //    get_pos_index(loc[0], dx[0], dom_min[0], 1),
+   //    get_pos_index(loc[1], dx[1], dom_min[1], 1),
+   //    get_pos_index(loc[2], dx[2], dom_min[2], 1)
+   // };
+   const amrex::IntVect cell_indices = get_pos_indices(loc, dx, dom_min, 1);
    
-   return face2r(xface_array, yface_array, zface_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
+   return face2r(xface_array, yface_array, zface_array, loc, cell_indices, dx, dom_min);
 }
 
-std::array<amrex::Real,3> edge2r(const amrex::Array4<const amrex::Real>& xedge_array, const amrex::Array4<const amrex::Real>& yedge_array, const amrex::Array4<const amrex::Real>& zedge_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
+amrex::RealVect edge2r(const amrex::Array4<const amrex::Real>& xedge_array, const amrex::Array4<const amrex::Real>& yedge_array, const amrex::Array4<const amrex::Real>& zedge_array, const amrex::RealVect& loc, const amrex::IntVect& cell_indices, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min);
 
 // cell_indices not already given; note that these should be nearest cell
 // i.e. call get_pos_index with index type 1
-inline std::array<amrex::Real,3> edge2r(const amrex::Array4<const amrex::Real>& xedge_array, const amrex::Array4<const amrex::Real>& yedge_array, const amrex::Array4<const amrex::Real>& zedge_array, const amrex::Real xpos, const amrex::Real ypos, const amrex::Real zpos, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
+inline amrex::RealVect edge2r(const amrex::Array4<const amrex::Real>& xedge_array, const amrex::Array4<const amrex::Real>& yedge_array, const amrex::Array4<const amrex::Real>& zedge_array, const amrex::RealVect& loc, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min) {
    // Cell indices (i,j,k) containing given position
    // Surrounding edges are at x = i, i+1; y = j, j+1; z = k, k+1
 
-   const amrex::IntVect cell_indices = {
-      get_pos_index(xpos, dx[0], dom_min[0], 1),
-      get_pos_index(ypos, dx[1], dom_min[1], 1),
-      get_pos_index(zpos, dx[2], dom_min[2], 1)
-   };
+   // const amrex::IntVect cell_indices = {
+   //    get_pos_index(loc[0], dx[0], dom_min[0], 1),
+   //    get_pos_index(loc[1], dx[1], dom_min[1], 1),
+   //    get_pos_index(loc[2], dx[2], dom_min[2], 1)
+   // };
+   const amrex::IntVect cell_indices = get_pos_indices(loc, dx, dom_min, 1);
    
-   return edge2r(xedge_array, yedge_array, zedge_array, xpos, ypos, zpos, cell_indices, dx, dom_min);
+   return edge2r(xedge_array, yedge_array, zedge_array, loc, cell_indices, dx, dom_min);
 }
 
 // Diagnostics

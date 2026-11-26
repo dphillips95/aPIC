@@ -45,6 +45,7 @@ struct Population {
    std::vector<amrex::Real> velocity = {0.0,0.0,0.0}; // Bulk velocity
    amrex::Real density = 0.0;     // Number density
    int macro = 0;                 // # Injection Macroparticles per cell
+   bool electron = false;         // Identify if population is electron
    bool fixed = false;            // If true, particles are fixed in place and not accelerated
 };
 
@@ -53,7 +54,6 @@ enum struct Particle_real_extra {
    weight,     // Statistical Weight / mass
    size
 };
-
 namespace pExtra_real_ind {
    constexpr int
       vx_i = static_cast<int>(Particle_real_extra::vx),
@@ -65,6 +65,9 @@ namespace pExtra_real_ind {
 enum struct Particle_int_extra {
    size
 };
+// namespace pExtra_int_ind {
+//    constexpr int
+// };
 
 using myPContainer = amrex::ParticleContainer<
    static_cast<int>(Particle_real_extra::size), static_cast<int>(Particle_int_extra::size), 0, 0>;
@@ -76,9 +79,13 @@ using myPLevel = myPContainer::ParticleLevel;
 using myAoS = myPContainer::AoS;
 using mySoA = myPContainer::SoA;
 
+void view_Particles(const std::vector<myPContainer>& pContainer_list, const std::vector<Population>& pop_list);
+
 // Compute alpha (magnetic rotation matrix)
 inline matrix<amrex::Real,3,3> compute_alpha(const amrex::Real Bp_x, const amrex::Real Bp_y, const amrex::Real Bp_z) {
    matrix<amrex::Real,3,3> ret;
+
+   // amrex::Print() << Bp_x << ", " << Bp_y << ", " << Bp_z << std::endl;
    
    ret(0,0) = Bp_x*Bp_x + 1;
    ret(0,1) = Bp_x*Bp_y + Bp_z;
@@ -97,7 +104,7 @@ inline matrix<amrex::Real,3,3> compute_alpha(const amrex::Real Bp_x, const amrex
    return ret;
 }
 
-inline matrix<amrex::Real,3,3> compute_alpha(const std::array<amrex::Real,3>& B_p) {
+inline matrix<amrex::Real,3,3> compute_alpha(const amrex::RealVect& B_p) {
    return compute_alpha(B_p[0], B_p[1], B_p[2]);
 }
 
@@ -122,7 +129,7 @@ inline std::array<amrex::Real,9> compute_alpha_arr(const amrex::Real Bp_x, const
    return ret;   
 }
 
-inline std::array<amrex::Real,9> compute_alpha_arr(const std::array<amrex::Real,3>& B_p) {
+inline std::array<amrex::Real,9> compute_alpha_arr(const amrex::RealVect& B_p) {
    return compute_alpha_arr(B_p[0], B_p[1], B_p[2]);
 }
 
@@ -175,6 +182,13 @@ inline void compute_j_all(amrex::MultiFab& j, amrex::MultiFab& temp_j, const std
    }
       
    amrex::MultiFab::Saxpy(j, 1, temp_j, 0, 0, 3, 0);
+   if (pContainer_list.size() > 0) {
+      sync_mf(j, pContainer_list[0].Geom(lev).periodicity());
+   }
+   
+   // amrex::Print() << "j:" << std::endl;
+   // view_MultiFab(j,-1);
+   // amrex::Print() << std::endl;
 }
 
 // compute jHat; rotated current due only to initial particle velocities
@@ -200,6 +214,13 @@ inline void compute_jHat_all(amrex::MultiFab& jHat, amrex::MultiFab& temp_j, con
    }
    
    amrex::MultiFab::Saxpy(jHat, 1, temp_j, 0, 0, 3, 0);
+   if (pContainer_list.size() > 0) {
+      sync_mf(jHat, pContainer_list[0].Geom(lev).periodicity());
+   }
+   
+   // amrex::Print() << "jHat:" << std::endl;
+   // view_MultiFab(jHat,-1);
+   // amrex::Print() << std::endl;
 }
 
 // compute jHat_star, rotated current due to initial velocity plus acceleration due to initial electric field
@@ -225,6 +246,13 @@ inline void compute_jHat_star_all(amrex::MultiFab& jHat_star, amrex::MultiFab& t
    }
    
    amrex::MultiFab::Saxpy(jHat_star, 1, temp_j, 0, 0, 3, 0);
+   if (pContainer_list.size() > 0) {
+      sync_mf(jHat_star, pContainer_list[0].Geom(lev).periodicity());
+   }
+   
+   // amrex::Print() << "jHat_star:" << std::endl;
+   // view_MultiFab(jHat_star,-1);
+   // amrex::Print() << std::endl;
 }
 
 // compute j_E, rotated current due to acceleration by electric field
@@ -241,6 +269,8 @@ inline void compute_j_E_all(amrex::MultiFab& j_E, amrex::MultiFab& temp_j, const
       const auto pop = pop_list[nn];
       if (pop.fixed) { continue; }      
       amrex::Real beta = dt*phi*pop.charge/pop.mass;
+      // amrex::Print() << "beta: " << beta << std::endl;
+      // view_MultiFab(E_n);
       compute_j_E(temp_j, beta, B_fx, B_fy, B_fz, E_n, pContainer_list[nn], pop.charge, factor);
    }
 
@@ -250,10 +280,31 @@ inline void compute_j_E_all(amrex::MultiFab& j_E, amrex::MultiFab& temp_j, const
    }
    
    amrex::MultiFab::Saxpy(j_E, 1, temp_j, 0, 0, 3, 0);
+   if (pContainer_list.size() > 0) {
+      sync_mf(j_E, pContainer_list[0].Geom(lev).periodicity());
+   }
+   
+   // amrex::Print() << "j_E:" << std::endl;
+   // view_MultiFab(j_E,-1);
+   // amrex::Print() << std::endl;
 }
 
+void accumulateDensity(amrex::MultiFab& density, const myPContainer& pContainer, const Population& pop);
+void accumulateCurrent(amrex::MultiFab& current, const myPContainer& pContainer, const Population& pop);
+void accumulateKE(amrex::MultiFab& KE, const myPContainer& pContainer, const Population& pop);
 void accumulateDensityCurrentKE(amrex::MultiFab& density, amrex::MultiFab& current, amrex::MultiFab& KE, const myPContainer& pContainer, const Population& pop);
 void accumulateTemperature(amrex::MultiFab& temperature, const amrex::MultiFab& velocity, const amrex::MultiFab& density, const myPContainer& pContainer, const Population& pop);
+
+// Accumulate combined density of electron species only
+inline void accumulateElectronDensity(amrex::MultiFab& density, const std::vector<myPContainer>& pContainer_list, const std::vector<Population>& pop_list) {
+   density.setVal(0.0);
+
+   for (size_t nn=0; nn<pContainer_list.size(); ++nn) {
+      const auto& pop = pop_list[nn];
+      if (pop.electron == false) { continue; }
+      accumulateDensity(density, pContainer_list[nn], pop);
+   }
+}
 
 void constructEmptyMassMatrix(sp_matrix<amrex::Real>& mat_mass, const amrex::Box& bx, const int nghost);
 
@@ -272,24 +323,5 @@ inline void fillMassMatrices_all(amrex::LayoutData<T>& mat_mass, const int nghos
 // Construct empty mass matrices for entire BoxArray
 void constructEmptyMassMatrices_ba(amrex::LayoutData<matrix<amrex::Real>>& mat_mass, const int nghost, const amrex::BoxArray& ba, const amrex::DistributionMapping& dm);
 void constructEmptyMassMatrices_ba(amrex::LayoutData<sp_matrix<amrex::Real>>& mat_mass, const int nghost, const amrex::BoxArray& ba, const amrex::DistributionMapping& dm);
-
-inline amrex::Real max_spd(const myPContainer& pContainer) {
-   constexpr int lev = 0;
-   
-   amrex::Real max_spd = 0.0;
-   for (myPIterConst pti(pContainer,lev); pti.isValid(); ++pti) {
-      const myAoS& particles = pti.GetArrayOfStructs();
-      
-      for (const myPType& p : particles) {
-         amrex::Real spd = std::sqrt(
-                                     math::square(p.rdata(pExtra_real_ind::vx_i)) + 
-                                     math::square(p.rdata(pExtra_real_ind::vy_i)) + 
-                                     math::square(p.rdata(pExtra_real_ind::vz_i)));
-         max_spd = std::max(max_spd, spd);
-      }
-   }
-   
-   return max_spd;
-}
 
 #endif

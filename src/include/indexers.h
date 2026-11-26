@@ -26,27 +26,21 @@ Author(s): David Phillips
 #define INDEXERS_H_
 
 #include <AMReX_REAL.H>
+#include <AMReX_RealVect.H>
 
 // Indexers
 // Get cell (or node etc.) ID from given cell indices of cell in box
 // If the box has ghost cells then index needs to be shifted to accomodate
-inline int get_cellID(int x_index, int y_index, int z_index, const amrex::IntVect& len, int nghost = 0) {
-   x_index += nghost;
-   y_index += nghost;
-   z_index += nghost;
-   return (z_index*len[1] + y_index)*len[0] + x_index;
-}
-
 inline int get_cellID(amrex::IntVect cell_indices, const amrex::IntVect& len, int nghost = 0) {
    cell_indices += nghost;
-   return get_cellID(cell_indices[0], cell_indices[1], cell_indices[2], len);
+   return (cell_indices[2]*len[1] + cell_indices[1])*len[0] + cell_indices[0];
 }
 
 template <size_t num>
 inline std::array<int,num> get_cellID(const std::array<amrex::IntVect,num>& cell_indices, const amrex::IntVect& len, int nghost = 0) {
    std::array<int,num> ret;
    for (size_t ii=0; ii<num; ++ii) {
-      ret[ii] = get_cellID(cell_indices[0], len, nghost);
+      ret[ii] = get_cellID(cell_indices[ii], len, nghost);
    }
    return ret;
 }
@@ -66,6 +60,16 @@ inline int get_pos_index(const amrex::Real x, const amrex::Real dx, const amrex:
    return static_cast<int>(floor((x - dom_min)/dx - 0.5*(1 - index_type)));
  }
 
+// Get all pos_indices at once
+inline amrex::IntVect get_pos_indices(const amrex::RealVect& loc, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::GpuArray<amrex::Real,3>& dom_min, const int index_type) {
+   const amrex::IntVect cell_indices = {
+      get_pos_index(loc[0], dx[0], dom_min[0], index_type),
+      get_pos_index(loc[1], dx[1], dom_min[1], index_type),
+      get_pos_index(loc[2], dx[2], dom_min[2], index_type)
+   };
+   return cell_indices;
+}
+
 // Particle weight for single dimension at given position
 // Weight is 1 - normalised distance to point from x_ind position
 // dom_min is location of lower edge of box
@@ -74,4 +78,13 @@ inline std::array<amrex::Real,2> CIC_weights_1D(const amrex::Real x, const amrex
    return {1-w, w};
 }
 
+// Get all weights at once
+inline std::array<std::array<amrex::Real,2>,3> CIC_weights_3D(const amrex::RealVect& loc, const amrex::GpuArray<amrex::Real,3>& dx, const amrex::IntVect indices, const amrex::GpuArray<amrex::Real,3>& dom_min, const int index_type) {
+   const std::array<std::array<amrex::Real,2>,3> weights = {
+      CIC_weights_1D(loc[0], dx[0], indices[0], dom_min[0], index_type),
+      CIC_weights_1D(loc[1], dx[1], indices[1], dom_min[1], index_type),
+      CIC_weights_1D(loc[2], dx[2], indices[2], dom_min[2], index_type)
+   };
+   return weights;
+}
 #endif

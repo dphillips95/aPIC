@@ -30,6 +30,9 @@ Author(s): David Phillips
 #include <span>
 #include <assert.h>
 
+#include <AMReX_REAL.H>
+#include <AMReX_RealVect.H>
+
 // Check if row and col indices are in the correct ordering for insertion
 // i.e. first by row, then by col
 // This method does not sort, and is intended only for debugging
@@ -129,9 +132,9 @@ public:
    
    matrix() : m_dat() {}
    
-   matrix(const T& val) {
-      this->setVal(val);
-   }
+   matrix(const T& val) : m_dat(val) {}
+   
+   matrix(const std::array<T,m_nrows*m_ncols> values) : m_dat(values) {}
 
    size_t get_nrows() const {
       return m_nrows;
@@ -170,6 +173,52 @@ public:
    }
 };
 
+// Non-sparse Matrix class, with Real entries, dimensions exactly 3 x 3
+template <>
+class matrix<amrex::Real, 3, 3> : public matrix_base<amrex::Real, matrix<amrex::Real, 3, 3>> {
+private:
+   std::array<amrex::Real,9> m_dat;
+public:
+   using matrix_base<amrex::Real, matrix<amrex::Real, 3, 3>>::mmult;
+   
+   matrix() : m_dat() {}
+   
+   matrix(const amrex::Real& val) {
+      this->setVal(val);
+   }
+   
+   matrix(const std::array<amrex::Real,9> values) : m_dat(values) {}
+   
+   size_t get_nrows() const {
+      return 3;
+   }
+   size_t get_ncols() const {
+      return 3;
+   }
+   
+   std::span<amrex::Real> get_data() {
+      return m_dat;
+   }
+   std::span<const amrex::Real> get_data() const {
+      return m_dat;
+   }
+   
+   amrex::RealVect mmult(const amrex::RealVect& x) const {
+      amrex::RealVect ret;
+      this->mmult(ret, x);
+      return ret;
+   }
+   
+   // constexpr static matrix<amrex::Real, 3, 3> identity() {
+   //    amrex::Real tmp = 0;
+   //    matrix<amrex::Real,3,3> ret(tmp);
+   //    for (size_t ii=0; ii<n; ++ii) {
+   //       ret(ii,ii) = 1;
+   //    }
+   //    return ret;
+   // }
+};
+
 // Non-sparse Matrix class; dimensions are defined at run time but are fixed
 template <typename T>
 class matrix<T, std::dynamic_extent, std::dynamic_extent> : public matrix_base<T, matrix<T>> {
@@ -182,7 +231,9 @@ public:
    matrix(size_t n, size_t m) : m_nrows(n), m_ncols(m), m_dat(n*m) {}
    
    matrix(size_t n, size_t m, T val) : m_nrows(n), m_ncols(m), m_dat(n*m, val) {}
-
+   
+   matrix(size_t n, size_t m, const std::initializer_list<amrex::Real> values) : m_nrows(n), m_ncols(m), m_dat(n*m, values) {}
+   
    size_t get_nrows() const {
       return m_nrows;
    }

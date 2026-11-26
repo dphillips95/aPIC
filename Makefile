@@ -14,9 +14,14 @@ USE_HDF5 = TRUE
 PRECISION = DOUBLE
 TINY_PROFILE = TRUE
 PROFILE = FALSE
-USE_CURLB_MATRIX = TRUE    # Use matrices for curl B
-USE_CURLE_MATRIX = TRUE    # Use matrices for curl E
-USE_CURRENT_MATRIX = FALSE # Use matrices for current due to E (mass matrices)
+# Use matrices for curl B
+USE_CURLB_MATRIX = FALSE
+# Use matrices for curl E
+USE_CURLE_MATRIX = FALSE
+# Use matrices for current due to E (mass matrices)
+USE_CURRENT_MATRIX = FALSE
+# Use current-free system as gmres preconditioner
+USE_CURRENT_FREE_PRECOND = TRUE
 
 include Make.package
 include $(AMREX_HOME)/Tools/GNUMake/Make.defs
@@ -25,6 +30,28 @@ include $(AMREX_HOME)/Src/Base/Make.package
 include $(AMREX_HOME)/Src/Boundary/Make.package
 include $(AMREX_HOME)/Src/Particle/Make.package
 include $(AMREX_HOME)/Src/LinearSolvers/Make.package
+
+ifeq ($(USE_CURLB_MATRIX),TRUE)
+    DEFINES += -DUSE_CURLB_MATRIX=1
+else
+    DEFINES += -DUSE_CURLB_MATRIX=0
+endif
+ifeq ($(USE_CURLE_MATRIX),TRUE)
+    DEFINES += -DUSE_CURLE_MATRIX=1
+else
+    DEFINES += -DUSE_CURLE_MATRIX=0
+endif
+ifeq ($(USE_CURRENT_MATRIX),TRUE)
+    DEFINES += -DUSE_CURRENT_MATRIX=1
+else
+    DEFINES += -DUSE_CURRENT_MATRIX=0
+endif
+ifeq ($(USE_CURRENT_FREE_PRECOND),TRUE)
+    DEFINES += -DUSE_CURRENT_FREE_PRECOND=1
+else
+    DEFINES += -DUSE_CURRENT_FREE_PRECOND=0
+endif
+
 include $(AMREX_HOME)/Tools/GNUMake/Make.rules
 
 test_dir = $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
