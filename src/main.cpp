@@ -329,17 +329,18 @@ int main(int argc, char* argv[]) {
          B_f[nn]->setVal(0.0);
       }
 
+      int nboxes_local = B_f[0]->local_size();
+
+      std::vector<int> nboxes_all = amrex::ParallelDescriptor::Gather(nboxes_local, amrex::ParallelDescriptor::IOProcessorNumber());
+      
       amrex::Print() << std::endl
                      << "Total Number of Boxes: " << ba_c.size() << std::endl;
 
-      for (size_t rank = 0; rank < nprocs;++rank) {
-         amrex::ParallelDescriptor::Barrier();
-         if (rank == myRank) {
-            amrex::Print(rank) << "Boxes on process " << myRank << ": " << B_f[0]->local_size() << std::endl;
+      if (amrex::ParallelDescriptor::IOProcessor()) {
+         for (size_t rank = 0; rank < nprocs; ++rank) {
+            amrex::Print() << "Boxes on process " << rank << ": " << nboxes_all[rank] << std::endl;
          }
       }
-      
-      amrex::ParallelDescriptor::Barrier();
       
       amrex::Print() << std::endl;
       
