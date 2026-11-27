@@ -45,11 +45,18 @@ parser.add_argument("-l", "--Logarithmic", action = 'store_true',
                     help = "Plot frequency and wavenumber logarithmically")
 parser.add_argument("--CFL", action = 'store_true',
                     help = "Show CFL (dx/dt) speed")
+parser.add_argument("-r", "--mass-ratio", type = float,
+                    help = "Ratio of proton to electron masses to use")
 parser.add_argument("--joint", action = 'store_true',
                     help = "Plot joint positive and negative polarised plots")
 parser.add_argument("--vars", nargs = '*',
                     help = "Variables for which dispersion is to be plotted; include full name. Non-scalar quantities will plot all components and appropriate circularly polarised forms. Leave empty to plot all available variables.")
 args = parser.parse_args()
+
+if args.mass_ratio is None:
+   m_e = const.m_e
+else:
+   m_e = const.m_p/args.mass_ratio
 
 def makeVec(dataset):
    # Recombine split data into vectors
@@ -187,7 +194,7 @@ def doPlot():
    
       whistler_p_r = [x for _,x in sorted(zip(omega, whistler_p_r), key=lambda pair: pair[0])]
       whistler_p_l = [x for _,x in sorted(zip(omega, whistler_p_l), key=lambda pair: pair[0])]
-
+   
    if args.Ncores == 1:
       pow_data = map(ff_pow, var_data_ff)
    elif __name__ == '__main__':
@@ -259,7 +266,7 @@ def doPlot():
    # elif __name__ == '__main__':
    #    with mp.Pool(args.Ncores) as pool:
    #       pool.starmap(gen_plot, zip(pow_data, filenames, titles))
-
+   
    for data,filename,title in zip(pow_data, filenames, titles):
       gen_plot(data, filename, title)
    
@@ -491,6 +498,9 @@ def plotter2(data, filename, titles, kLims, omegaLims, k, omega, dk, domega, whi
    plt.close(fig)
    
 def plotter(data, filename, title, kLims, omegaLims, k, omega, dk, domega, whistlers = None):
+   if np.all(np.isnan(data)):
+      print(title + " data all NaNs, skipping")
+      return
    Nsub = 1
    fig, ax = plt.subplots(figsize=figureSize,frameon=True,layout='constrained')
    ax.set_xlim(kLims)
@@ -671,17 +681,17 @@ def getParam(B_dat, ne_dat, n_dat, T_dat, Ue_dat = None):
    ion_velocity = np.sqrt(3*const.k*T_av/const.m_p)
    ion_gyro_radius = const.m_p*ion_velocity/(B_pt*const.e)
 
-   electron_gyro_freq = B_pt*const.e/const.m_e
+   electron_gyro_freq = B_pt*const.e/m_e
    if Ue_dat is not None:
-      electron_gyro_radius = const.m_e*Ue_pt/(B_pt*const.e)
+      electron_gyro_radius = m_e*Ue_pt/(B_pt*const.e)
    else:
-      electron_gyro_radius = const.m_e*ion_velocity/(B_pt*const.e)
+      electron_gyro_radius = m_e*ion_velocity/(B_pt*const.e)
 
    oscillation_ion = np.sqrt(ne_av*const.e**2/(const.epsilon_0*const.m_p))
-   oscillation_electron = np.sqrt(ne_av*const.e**2/(const.epsilon_0*const.m_e))
+   oscillation_electron = np.sqrt(ne_av*const.e**2/(const.epsilon_0*m_e))
 
    inertial_ion = np.sqrt(const.m_p/(ne_av*const.e**2*const.mu_0))
-   inertial_electron = np.sqrt(const.m_e/(ne_av*const.e**2*const.mu_0))
+   inertial_electron = np.sqrt(m_e/(ne_av*const.e**2*const.mu_0))
    
    lim_electron = ne_av*const.e/(B_pt*const.epsilon_0)
 
@@ -766,7 +776,6 @@ def fft_total(dat, real):
       return fft_complete(dat, False)
 
 def fft_complete(dat, real):
-   
    if real:
       ff = rfft2_to_fft2(rfft2(dat))
    else:
@@ -871,29 +880,37 @@ var_data = [xr_data[name] for name in var_name]
 
 var_real = [True]*len(var_name)
 
-# n_list = [i for i in var_name if i.startswith("rho_")]
+n_list = [i for i in var_name if i.startswith("rho_")]
 
-# n_dataset = []
-# v_dataset = []
-# T_dataset = []
+n_dataset = []
+v_dataset = []
+T_dataset = []
 
-# for x,y in zip(var_name,var_data):
-#    if x.startswith("rho_"):
-#       n_dataset.append(y)
+for x,y in zip(var_name,var_data):
+   if x.startswith("rho_"):
+      n_dataset.append(y)
+      
+      vx_loc = var_name.index("vx" + x[3:])
+      vy_loc = var_name.index("vy" + x[3:])
+      vz_loc = var_name.index("vz" + x[3:])
+      v_dataset.append(xr.concat([var_data[vx_loc],
+                                  var_data[vy_loc],
+                                  var_data[vz_loc]],
+                                 dim = "comp").transpose("t","x","comp"))
 
-# n_dataset = np.array(n_dataset)
-# v_dataset = np.array(v_dataset)
-# T_dataset = np.array(T_dataset)
+n_dataset = np.array(n_dataset)
+v_dataset = np.array(v_dataset)
+T_dataset = np.array(T_dataset)
 
 EM_loc = var_name.index("EM_Energy")
 
-n_dataset = np.zeros(var_data[EM_loc].shape)
-v_dataset = np.zeros(var_data[EM_loc].shape)
-T_dataset = np.zeros(var_data[EM_loc].shape)
+# n_dataset = np.zeros(var_data[EM_loc].shape)
+# v_dataset = np.zeros(var_data[EM_loc].shape)
+# T_dataset = np.zeros(var_data[EM_loc].shape)
 
-n_dataset = n_dataset[np.newaxis,:,:]
-v_dataset = v_dataset[np.newaxis,:,:]
-T_dataset = T_dataset[np.newaxis,:,:]
+# n_dataset = n_dataset[np.newaxis,:,:]
+# v_dataset = v_dataset[np.newaxis,:,:]
+# T_dataset = T_dataset[np.newaxis,:,:]
 
 n_tmp = []
 
@@ -936,6 +953,11 @@ var_name.append("rho_0")
 var_data.append(xr.zeros_like(var_data[EM_loc]))
 var_real.append(True)
 
+# Add up densities of electrons
+for ii,name in enumerate(var_name):
+   if "e-" in name and name.startswith("rho"):
+      var_data[-1] += var_data[ii]
+
 B_loc = var_name.index("B")
 ne_loc = var_name.index("rho_0")
 Ue_present = False
@@ -945,7 +967,7 @@ if "cellUe" in var_name:
 
 vA = getvA(var_data[B_loc], var_data[ne_loc], ntic-1)
 
-v_dataset = np.zeros(list(n_dataset.shape) + [3])
+# v_dataset = np.zeros(list(n_dataset.shape) + [3])
 T_dataset = np.zeros(n_dataset.shape)
 
 v0 = getv0(n_dataset, v_dataset, ntic-1)
