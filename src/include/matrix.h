@@ -399,7 +399,7 @@ public:
    }
    
    static void mmult(std::span<T> ret, const sp_matrix<T>& A, const std::vector<T>& x) {
-      sp_matrix<T>::mmutl(ret, A, std::span<const T>(x.begin(), x.end()));
+      sp_matrix<T>::mmult(ret, A, std::span<const T>(x.begin(), x.end()));
    }
    
    std::vector<T> mmult(const std::vector<T>& x) const { return mmult(*this, x); }
